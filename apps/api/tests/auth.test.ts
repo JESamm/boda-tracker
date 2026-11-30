@@ -230,6 +230,12 @@ function createTestApi(
     setAccountStatus(status: AuthAccount['status']) {
       account = { ...account, status };
     },
+    setSaccoStatus(status: AuthAccount['saccoStatus']) {
+      account = { ...account, saccoStatus: status };
+    },
+    setSaccoId(saccoId: string | null) {
+      account = { ...account, saccoId };
+    },
     setAdditionalAccount(additional: AuthAccount) {
       additionalAccounts.set(additional.id, additional);
     },
@@ -493,6 +499,61 @@ describe('authentication endpoints', () => {
     expect(wrongPassword.status).toBe(401);
     expect(unknownUser.status).toBe(401);
     expect(wrongPassword.body).toEqual(unknownUser.body);
+  });
+
+  it('keeps unknown accounts and incorrect passwords indistinguishable', async () => {
+    const { app } = createTestApi();
+    const wrongPassword = await request(app)
+      .post('/api/v1/auth/login')
+      .send({ phoneNumber, password: 'wrong-password' });
+    const unknownUser = await request(app)
+      .post('/api/v1/auth/login')
+      .send({ phoneNumber: '+254722222222', password });
+
+    expect(wrongPassword.status).toBe(401);
+    expect(unknownUser.status).toBe(401);
+    expect(wrongPassword.body).toEqual(unknownUser.body);
+    expect(wrongPassword.body.error.code).toBe('INVALID_CREDENTIALS');
+  });
+
+  it('explains account and SACCO access problems only after the password is verified', async () => {
+    const suspendedAccount = createTestApi();
+    suspendedAccount.setAccountStatus('SUSPENDED');
+    const accountResponse = await request(suspendedAccount.app)
+      .post('/api/v1/auth/login')
+      .send({ phoneNumber, password });
+    expect(accountResponse.status).toBe(403);
+    expect(accountResponse.body.error.code).toBe('ACCOUNT_SUSPENDED');
+
+    const inactiveAccount = createTestApi();
+    inactiveAccount.setAccountStatus('INVITED');
+    const inactiveResponse = await request(inactiveAccount.app)
+      .post('/api/v1/auth/login')
+      .send({ phoneNumber, password });
+    expect(inactiveResponse.status).toBe(403);
+    expect(inactiveResponse.body.error.code).toBe('ACCOUNT_NOT_ACTIVE');
+
+    const suspendedSacco = createTestApi();
+    suspendedSacco.setSaccoStatus('SUSPENDED');
+    const saccoResponse = await request(suspendedSacco.app)
+      .post('/api/v1/auth/login')
+      .send({ phoneNumber, password });
+    expect(saccoResponse.status).toBe(403);
+    expect(saccoResponse.body.error.code).toBe('SACCO_SUSPENDED');
+
+    const unlinkedAccount = createTestApi();
+    unlinkedAccount.setSaccoId(null);
+    const unlinkedResponse = await request(unlinkedAccount.app)
+      .post('/api/v1/auth/login')
+      .send({ phoneNumber, password });
+    expect(unlinkedResponse.status).toBe(403);
+    expect(unlinkedResponse.body.error.code).toBe('SACCO_NOT_LINKED');
+
+    const invalidPassword = await request(suspendedAccount.app)
+      .post('/api/v1/auth/login')
+      .send({ phoneNumber, password: 'wrong-password' });
+    expect(invalidPassword.status).toBe(401);
+    expect(invalidPassword.body.error.code).toBe('INVALID_CREDENTIALS');
   });
 
   it('rejects invalid access tokens and accounts suspended after the token was issued', async () => {
