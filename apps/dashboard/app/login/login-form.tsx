@@ -28,29 +28,31 @@ export function LoginForm() {
         headers: { 'content-type': 'application/json' },
         body: JSON.stringify(loginMethod === 'email' ? { email, password } : { phoneNumber, password }),
       });
-      const result = await response.json();
-      if (response.status === 202 && result.verificationRequired) {
+      const result = await response.json().catch(() => null);
+      if (response.status === 202 && result?.verificationRequired) {
         setVerificationRequired(true);
         setVerificationCode('');
         setError('');
         return;
       }
       if (!response.ok) {
-        if (loginMethod === 'email' && result.error?.code === 'EMAIL_NOT_VERIFIED') {
+        if (loginMethod === 'email' && result?.error?.code === 'EMAIL_NOT_VERIFIED') {
           setEmailConfirmationRequired(true);
           setConfirmationCodeSent(false);
           setVerificationCode('');
           setError(result.error.message ?? 'Confirm your email before signing in.');
           return;
         }
-        setError(result.error?.message ?? 'Sign-in failed. Check your details and try again.');
+        setError(result?.error?.message ?? (response.status >= 500
+          ? 'We could not complete sign-in because the server is having a problem. Please try again shortly.'
+          : 'Sign-in could not be completed. Check the details and try again.'));
         return;
       }
       setPassword('');
       router.replace('/');
       router.refresh();
     } catch {
-      setError('The sign-in service is unavailable. Try again shortly.');
+      setError('Could not connect to the sign-in service. Check your internet connection and try again.');
     } finally {
       setIsSubmitting(false);
     }
