@@ -1856,7 +1856,12 @@ describe('rider chat endpoints', () => {
     let requestCount = 0;
     const fetcher: typeof fetch = async () => {
       requestCount += 1;
-      throw new Error('EPRA should not be queried until a town is specified.');
+      return new Response(`
+        <table>
+          <tr><th>From</th><th>To</th><th>Town</th><th>Super (PMS)</th><th>Diesel (AGO)</th><th>Kerosene (IK)</th></tr>
+          <tr><td>15-10-2020</td><td>14-11-2020</td><td>Nairobi</td><td>226.96</td><td>227.76</td><td>219.87</td></tr>
+        </table>
+      `, { status: 200 });
     };
     const { app, getLastOtpCode } = createTestApi(
       'RIDER',
@@ -1876,6 +1881,24 @@ describe('rider chat endpoints', () => {
     expect(response.body.data.source).toBe('EPRA');
     expect(response.body.data.reply).toContain('Which town should I check?');
     expect(requestCount).toBe(0);
+
+    const followUpResponse = await request(app)
+      .post('/api/v1/chat')
+      .set({ Authorization: `Bearer ${login.body.accessToken}` })
+      .send({
+        messages: [
+          { role: 'user', content: 'So what’s the cost of fuel right' },
+          {
+            role: 'assistant',
+            content: 'EPRA pump prices vary by town. Which town should I check? For example, Nairobi or Mombasa.',
+          },
+          { role: 'user', content: 'Nairobi' },
+        ],
+      });
+
+    expect(followUpResponse.status).toBe(200);
+    expect(followUpResponse.body.data.source).toBe('EPRA');
+    expect(followUpResponse.body.data.reply).toContain('Nairobi EPRA pump prices per litre');
   });
 
   it('returns an explicit unavailable response until the server has a Groq model configured', async () => {

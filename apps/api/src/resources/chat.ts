@@ -4,6 +4,7 @@ import { authenticateRequest, requireRoles, type AuthRepository } from '../auth/
 
 const epraPumpPricesUrl = 'https://www.epra.go.ke/pump-prices';
 const epraCacheDurationMs = 30 * 60 * 1000;
+const epraTownPrompt = 'EPRA pump prices vary by town. Which town should I check? For example, Nairobi or Mombasa.';
 const tomtomTrafficReplyPrefix = 'TomTom traffic near your current location, checked at ';
 const coordinateSchema = z.object({
   latitude: z.number().finite().min(-90).max(90),
@@ -176,11 +177,12 @@ export function createChatRouter(
         return;
       }
 
-      if (isFuelPriceQuestion(question)) {
-        if (!hasTownContext(question)) {
+      const fuelQuestion = getFuelQuestion(parsed.data.messages, question);
+      if (fuelQuestion) {
+        if (!hasTownContext(fuelQuestion)) {
           response.status(200).json({
             data: {
-              reply: 'EPRA pump prices vary by town. Which town should I check? For example, Nairobi or Mombasa.',
+              reply: epraTownPrompt,
               source: 'EPRA',
             },
           });
@@ -189,11 +191,11 @@ export function createChatRouter(
 
         try {
           const prices = await getEpraPumpPrices(fetcher);
-          const town = findTownInQuestion(question, prices);
+          const town = findTownInQuestion(fuelQuestion, prices);
           if (!town) {
             response.status(200).json({
               data: {
-                reply: 'EPRA pump prices vary by town. Which town should I check? For example, Nairobi or Mombasa.',
+                reply: epraTownPrompt,
                 source: 'EPRA',
               },
             });
@@ -474,6 +476,18 @@ function isTrafficFollowUpQuestion(question: string): boolean {
 function isFuelPriceQuestion(question: string): boolean {
   return /\b(?:fuel|petrol|gasoline|diesel|kerosene)\b/i.test(question)
     && /\b(?:price|prices|cost|costs|rate|rates|how much)\b/i.test(question);
+}
+
+function getFuelQuestion(
+  messages: readonly { role: 'user' | 'assistant'; content: string }[],
+  question: string,
+): string | null {
+  if (isFuelPriceQuestion(question)) return question;
+
+  const previousMessage = messages.at(-2);
+  return previousMessage?.role === 'assistant' && previousMessage.content === epraTownPrompt
+    ? `fuel price in ${question}`
+    : null;
 }
 
 function hasTownContext(question: string): boolean {
