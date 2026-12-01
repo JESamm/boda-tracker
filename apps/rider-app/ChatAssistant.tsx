@@ -1,6 +1,7 @@
-import { useRef, useState, type ComponentRef } from 'react';
+import { useCallback, useEffect, useRef, useState, type ComponentRef } from 'react';
 import {
   ActivityIndicator,
+  Keyboard,
   KeyboardAvoidingView,
   Linking,
   Modal,
@@ -58,6 +59,50 @@ export function ChatAssistant({
   const [error, setError] = useState('');
   const [isSending, setIsSending] = useState(false);
   const scrollView = useRef<ComponentRef<typeof ScrollView> | null>(null);
+  const backdrop = useRef<ComponentRef<typeof View> | null>(null);
+  const keyboardTop = useRef<number | null>(null);
+  const [keyboardOverlap, setKeyboardOverlap] = useState(0);
+
+  const updateKeyboardOverlap = useCallback(() => {
+    const top = keyboardTop.current;
+    if (Platform.OS !== 'android' || top === null) return;
+
+    backdrop.current?.measureInWindow((_x, y, _width, height) => {
+      if (keyboardTop.current === top) {
+        setKeyboardOverlap(Math.max(0, y + height - top));
+      }
+    });
+  }, []);
+
+  useEffect(() => {
+    if (Platform.OS !== 'android' || !visible) return;
+
+    const show = Keyboard.addListener('keyboardDidShow', (event) => {
+      keyboardTop.current = event.endCoordinates.screenY;
+      requestAnimationFrame(updateKeyboardOverlap);
+    });
+    const hide = Keyboard.addListener('keyboardDidHide', () => {
+      keyboardTop.current = null;
+      setKeyboardOverlap(0);
+    });
+
+    return () => {
+      show.remove();
+      hide.remove();
+    };
+  }, [updateKeyboardOverlap, visible]);
+
+  function closeChat() {
+    keyboardTop.current = null;
+    setKeyboardOverlap(0);
+    onClose();
+  }
+
+  function openMaps() {
+    keyboardTop.current = null;
+    setKeyboardOverlap(0);
+    onOpenMaps();
+  }
 
   async function sendMessage() {
     const content = message.trim();
@@ -128,22 +173,29 @@ export function ChatAssistant({
   return (
     <Modal
       animationType="slide"
-      onRequestClose={onClose}
+      onRequestClose={closeChat}
       statusBarTranslucent
       transparent
       visible={visible}
     >
-      <View style={styles.backdrop}>
+      <View
+        onLayout={updateKeyboardOverlap}
+        ref={backdrop}
+        style={styles.backdrop}
+      >
         <Pressable
           accessibilityLabel="Close chat"
-          onPress={onClose}
+          onPress={closeChat}
           style={StyleSheet.absoluteFill}
         />
         <KeyboardAvoidingView
           behavior={Platform.OS === 'ios' ? 'padding' : undefined}
           style={styles.keyboardAvoiding}
         >
-          <View style={styles.panel}>
+          <View style={[
+            styles.panel,
+            keyboardOverlap > 0 && { marginBottom: keyboardOverlap },
+          ]}>
             <View style={styles.header}>
               <View style={styles.headerCopy}>
                 <Text style={styles.eyebrow}>BODA-TRACKER</Text>
@@ -152,7 +204,7 @@ export function ChatAssistant({
               <Pressable
                 accessibilityLabel="Close rider assistant"
                 accessibilityRole="button"
-                onPress={onClose}
+                onPress={closeChat}
                 style={styles.closeButton}
               >
                 <Text style={styles.closeText}>×</Text>
@@ -184,7 +236,7 @@ export function ChatAssistant({
                   {item.action === 'open_maps' && (
                     <Pressable
                       accessibilityRole="button"
-                      onPress={onOpenMaps}
+                      onPress={openMaps}
                       style={styles.actionButton}
                     >
                       <Text style={styles.actionText}>Open Maps</Text>
