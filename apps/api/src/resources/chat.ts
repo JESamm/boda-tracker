@@ -223,7 +223,7 @@ export function createChatRouter(
       if (isMapsQuestion(question)) {
         response.status(200).json({
           data: {
-            reply: 'I can’t see your live location or calculate routes in chat. Open Maps to search for a place and preview a route.',
+            reply: 'I don’t receive your live location in regular chat. Open Maps and tap “Use my current location” to see your position. For nearby traffic, ask “How is traffic near me?”; the app sends your location to the API for a TomTom lookup, not to Groq.',
             action: 'open_maps',
           },
         });
@@ -253,7 +253,7 @@ export function createChatRouter(
             messages: [
               {
                 role: 'system',
-                content: 'You are Boda-Tracker’s rider support assistant in Kenya. Give concise, practical help with the rider app and boda-boda safety. The app has Today/shift, Trips, Maps, and Account features. Maps uses OpenStreetMap tiles, Photon place search, and OSRM public car-profile route estimates; these are not motorcycle-specific and do not provide live traffic. Nearby traffic is checked separately through TomTom, and fuel prices through EPRA; do not claim either source was checked unless the app provides that result. Do not invent account, trip, fare, expense, vehicle, or identity details. Never request passwords, verification codes, phone numbers, or exact GPS coordinates.',
+                content: 'You are Boda-Tracker’s rider support assistant in Kenya. Give concise, practical help with the rider app and boda-boda safety. The app has Today/shift, Trips, Maps, and Account features. Maps uses OpenStreetMap tiles, Photon place search, and OSRM public car-profile route estimates; these are not motorcycle-specific and do not provide live traffic. Nearby traffic is checked separately through TomTom, and fuel prices through EPRA; do not claim either source was checked unless the app provides that result. The app requests foreground location for nearby-traffic questions and sends it to the API for TomTom; location is not included in your messages or stored by Boda-Tracker. For other chat questions, you do not receive the rider’s location. Direct “Where am I?” questions to Maps and do not claim the app never requests location. Do not invent account, trip, fare, expense, vehicle, or identity details. Never request passwords, verification codes, phone numbers, or ask the rider to type exact GPS coordinates.',
               },
               ...parsed.data.messages.slice(-6),
             ],
@@ -467,7 +467,7 @@ function isFuelPriceQuestion(question: string): boolean {
 }
 
 function isMapsQuestion(question: string): boolean {
-  return /\b(?:map|maps|route|routes|directions|navigate|navigation|destination|near me)\b/i.test(question);
+  return /\b(?:map|maps|route|routes|directions|navigate|navigation|destination|near me|where am i|current location|my location)\b/i.test(question);
 }
 
 function findTownInQuestion(question: string, prices: EpraPumpPrice[]): EpraPumpPrice | null {

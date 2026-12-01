@@ -1684,7 +1684,7 @@ describe('rider chat endpoints', () => {
     expect(response.text).not.toContain('test-server-key');
   });
 
-  it('hands map questions to the Maps tab without sending them to Groq', async () => {
+  it('hands map and current-location questions to the Maps tab without sending them to Groq', async () => {
     const fetcher: typeof fetch = async () => {
       throw new Error('Maps questions must not be sent to an external provider.');
     };
@@ -1704,6 +1704,16 @@ describe('rider chat endpoints', () => {
 
     expect(response.status).toBe(200);
     expect(response.body.data.action).toBe('open_maps');
+
+    const locationResponse = await request(app)
+      .post('/api/v1/chat')
+      .set({ Authorization: `Bearer ${login.body.accessToken}` })
+      .send({ messages: [{ role: 'user', content: 'Where am I right now?' }] });
+
+    expect(locationResponse.status).toBe(200);
+    expect(locationResponse.body.data.action).toBe('open_maps');
+    expect(locationResponse.body.data.reply).toContain('tap “Use my current location”');
+    expect(locationResponse.body.data.reply).toContain('not to Groq');
   });
 
   it('answers nearby traffic questions from TomTom without sending coordinates to Groq', async () => {
