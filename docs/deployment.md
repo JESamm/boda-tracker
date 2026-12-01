@@ -11,6 +11,7 @@ The Android app is not deployed by this Blueprint.
 - API variables are listed in `apps/api/.env.example`.
 - Africa's Talking SMS variables are optional until rider messaging is enabled; Safaricom delivery requires a dedicated, approved Sender ID.
 - Set `BREVO_API_KEY`, `BREVO_SENDER_EMAIL`, and `BREVO_SENDER_NAME` on the API service to deliver email confirmation, sign-in codes, and rider invitations. Verify the sender address in Brevo first.
+- Set `TOMTOM_API_KEY` on the API service to enable nearby live-traffic answers. Keep this key server-side; do not add it to rider-app configuration.
 - The API requires Node.js 20.19 or later for Prisma 7 and the current dashboard toolchain.
 - Dashboard variables are listed in `apps/dashboard/.env.example`.
 - Rider development URL is listed in `apps/rider-app/.env.example`.
@@ -58,6 +59,10 @@ Set these variables in the Render API service's **Environment** settings; do not
 - `AFRICAS_TALKING_SENDER_ID`
 
 The default Africa's Talking Sender ID is for Airtel testing only. To deliver to Safaricom, apply for a dedicated Sender ID in the Africa's Talking dashboard and configure the approved value. Confirm account balance and message pricing with the provider; the testing API does not imply free production SMS. SMS is used for rider phone sign-in and password changes; invited riders use email to create a password and verify their account. Do not send real SMS from automated tests.
+
+### Nearby traffic setup
+
+Create a TomTom Traffic API key and configure `TOMTOM_API_KEY` in the Render API service's **Environment** settings. The rider app sends current coordinates only when a nearby-traffic question is asked; the API uses them with TomTom and does not forward them to Groq or store them. Traffic answers report the closest mapped road segment, not a city-wide traffic picture. Check TomTom's current API terms, pricing, and coverage before a real-world pilot.
 
 The dashboard's `NEXT_PUBLIC_API_BASE_URL` must point to the deployed API base path (`/api/v1`) so the browser can register directly with the API; the Render Blueprint derives it from the API service URL. The API CORS origin must match the dashboard URL.
 

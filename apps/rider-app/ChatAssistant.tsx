@@ -1,4 +1,5 @@
 import { useCallback, useEffect, useRef, useState, type ComponentRef } from 'react';
+import * as Location from 'expo-location';
 import {
   ActivityIndicator,
   Keyboard,
@@ -16,19 +17,21 @@ import {
 
 const epraPumpPricesUrl = 'https://www.epra.go.ke/pump-prices';
 
+type ChatSource = 'EPRA' | 'TomTom Traffic';
+
 type ChatMessage = {
   id: string;
   role: 'user' | 'assistant';
   content: string;
   action?: 'open_maps';
-  source?: 'EPRA';
+  source?: ChatSource;
 };
 
 type ChatApiResponse = {
   data?: {
     reply?: string;
     action?: 'open_maps';
-    source?: 'EPRA';
+    source?: ChatSource;
   };
   error?: { message?: string };
 };
@@ -53,7 +56,7 @@ export function ChatAssistant({
   const [messages, setMessages] = useState<ChatMessage[]>([{
     id: 'welcome',
     role: 'assistant',
-    content: 'Hi! Ask me about rider tips, official pump prices, or how to use Maps.',
+    content: 'Hi! Ask me about rider tips, official pump prices, nearby traffic, or how to use Maps.',
   }]);
   const [message, setMessage] = useState('');
   const [error, setError] = useState('');
@@ -120,6 +123,9 @@ export function ChatAssistant({
     setIsSending(true);
 
     try {
+      const location = isTrafficQuestion(content)
+        ? await getCurrentLocationForTraffic()
+        : undefined;
       const request = (token: string) => fetch(`${apiBaseUrl}/chat`, {
         method: 'POST',
         headers: {
@@ -131,6 +137,7 @@ export function ChatAssistant({
             role,
             content: messageContent,
           })),
+          ...(location ? { location } : {}),
         }),
       });
       let response = await request(accessToken);
@@ -251,6 +258,9 @@ export function ChatAssistant({
                       <Text style={styles.sourceText}>Source: EPRA official pump prices ↗</Text>
                     </Pressable>
                   )}
+                  {item.source === 'TomTom Traffic' && (
+                    <Text style={styles.sourceText}>Traffic data: TomTom</Text>
+                  )}
                 </View>
               ))}
               {isSending && (
@@ -263,7 +273,7 @@ export function ChatAssistant({
 
             <View style={styles.composer}>
               <Text style={styles.disclaimer}>
-                General questions go to Groq. Don’t share passwords, codes, account details, or exact locations. Maps and EPRA prices are handled separately.
+                General questions go to Groq. Nearby traffic checks send your current location to TomTom, not Groq. Maps route previews are not live traffic. Don’t share passwords, codes, or account details.
               </Text>
               {error ? <Text accessibilityRole="alert" style={styles.error}>{error}</Text> : null}
               <View style={styles.inputRow}>
@@ -300,6 +310,25 @@ export function ChatAssistant({
 
 function createMessageId(): string {
   return `${Date.now()}-${Math.random().toString(36).slice(2, 10)}`;
+}
+
+function isTrafficQuestion(question: string): boolean {
+  return /\b(?:traffic|congestion|traffic jam|rush hour|road conditions?|road closure)\b/i.test(question);
+}
+
+async function getCurrentLocationForTraffic(): Promise<{ latitude: number; longitude: number }> {
+  const permission = await Location.requestForegroundPermissionsAsync();
+  if (!permission.granted) {
+    throw new Error('Allow location access to check traffic near you. You can enable it in your phone settings.');
+  }
+
+  const position = await Location.getCurrentPositionAsync({
+    accuracy: Location.Accuracy.Balanced,
+  });
+  return {
+    latitude: position.coords.latitude,
+    longitude: position.coords.longitude,
+  };
 }
 
 const styles = StyleSheet.create({

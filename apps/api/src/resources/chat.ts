@@ -4,11 +4,16 @@ import { authenticateRequest, requireRoles, type AuthRepository } from '../auth/
 
 const epraPumpPricesUrl = 'https://www.epra.go.ke/pump-prices';
 const epraCacheDurationMs = 30 * 60 * 1000;
+const coordinateSchema = z.object({
+  latitude: z.number().finite().min(-90).max(90),
+  longitude: z.number().finite().min(-180).max(180),
+}).strict();
 const requestSchema = z.object({
   messages: z.array(z.object({
     role: z.enum(['user', 'assistant']),
     content: z.string().trim().min(1).max(1_000),
   }).strict()).min(1).max(8),
+  location: coordinateSchema.optional(),
 }).strict().refine(
   ({ messages }) => messages[messages.length - 1]?.role === 'user',
   'The last chat message must be from the rider.',
@@ -25,6 +30,15 @@ const groqResponseSchema = z.object({
   })).min(1),
 });
 
+const tomtomFlowResponseSchema = z.object({
+  flowSegmentData: z.object({
+    currentSpeed: z.number().finite().nonnegative(),
+    freeFlowSpeed: z.number().finite().nonnegative(),
+    confidence: z.number().finite().min(0).max(1),
+    roadClosure: z.boolean(),
+  }).passthrough(),
+}).passthrough();
+
 export interface EpraPumpPrice {
   validFrom: string;
   validTo: string;
@@ -37,6 +51,7 @@ export interface EpraPumpPrice {
 export interface ChatConfiguration {
   groqApiKey?: string;
   groqModel?: string;
+  tomtomApiKey?: string;
   fetcher?: typeof fetch;
 }
 
@@ -104,6 +119,50 @@ export function createChatRouter(
         return;
       }
       const question = lastMessage.content;
+
+      if (isTrafficQuestion(question)) {
+        if (!parsed.data.location) {
+          response.status(400).json({
+            error: {
+              code: 'TRAFFIC_LOCATION_REQUIRED',
+              message: 'Allow location access to check traffic near you.',
+            },
+          });
+          return;
+        }
+        if (!configuration.tomtomApiKey) {
+          response.status(503).json({
+            error: {
+              code: 'TRAFFIC_NOT_CONFIGURED',
+              message: 'Live traffic is not configured yet. Ask your SACCO admin to enable TomTom traffic on the Boda-Tracker API.',
+            },
+          });
+          return;
+        }
+
+        try {
+          const flow = await getTomTomTraffic(fetcher, configuration.tomtomApiKey, parsed.data.location);
+          response.status(200).json({
+            data: {
+              reply: formatTrafficReply(flow),
+              source: 'TomTom Traffic',
+            },
+          });
+        } catch (error) {
+          console.error(JSON.stringify({
+            level: 'error',
+            message: 'TomTom live traffic lookup failed',
+            errorType: error instanceof Error ? error.name : 'UnknownError',
+          }));
+          response.status(502).json({
+            error: {
+              code: 'TRAFFIC_UNAVAILABLE',
+              message: 'TomTom live traffic is temporarily unavailable. Please try again later.',
+            },
+          });
+        }
+        return;
+      }
 
       if (isFuelPriceQuestion(question)) {
         try {
@@ -182,7 +241,7 @@ export function createChatRouter(
             messages: [
               {
                 role: 'system',
-                content: 'You are Boda-Tracker’s rider support assistant in Kenya. Be concise, practical, and honest. Do not claim access to rider accounts, trips, finances, identity, live GPS, or current fuel prices. Never request passwords, verification codes, phone numbers, or exact GPS coordinates. Fuel prices are checked separately against EPRA, and navigation must use the app’s Maps tab.',
+                content: 'You are Boda-Tracker’s rider support assistant in Kenya. Give concise, practical help with the rider app and boda-boda safety. The app has Today/shift, Trips, Maps, and Account features. Maps uses OpenStreetMap tiles, Photon place search, and OSRM public car-profile route estimates; these are not motorcycle-specific and do not provide live traffic. Nearby traffic is checked separately through TomTom, and fuel prices through EPRA; do not claim either source was checked unless the app provides that result. Do not invent account, trip, fare, expense, vehicle, or identity details. Never request passwords, verification codes, phone numbers, or exact GPS coordinates.',
               },
               ...parsed.data.messages.slice(-6),
             ],
@@ -296,6 +355,62 @@ async function getEpraPumpPrices(fetcher: typeof fetch): Promise<EpraPumpPrice[]
   }
   cachedEpraPrices = { fetchedAt: Date.now(), rows };
   return rows;
+}
+
+async function getTomTomTraffic(
+  fetcher: typeof fetch,
+  apiKey: string,
+  location: z.infer<typeof coordinateSchema>,
+): Promise<z.infer<typeof tomtomFlowResponseSchema>['flowSegmentData']> {
+  const url = new URL('https://api.tomtom.com/traffic/services/4/flowSegmentData/absolute/14/json');
+  url.searchParams.set('key', apiKey);
+  url.searchParams.set('point', `${location.latitude},${location.longitude}`);
+  url.searchParams.set('unit', 'kmph');
+
+  const response = await fetcher(url, {
+    headers: { accept: 'application/json' },
+    signal: AbortSignal.timeout(10_000),
+  });
+  if (!response.ok) throw new Error(`TomTom returned HTTP ${response.status}.`);
+
+  const result = tomtomFlowResponseSchema.safeParse(await response.json());
+  if (!result.success) throw new Error('TomTom returned an invalid traffic response.');
+  return result.data.flowSegmentData;
+}
+
+function formatTrafficReply(flow: z.infer<typeof tomtomFlowResponseSchema>['flowSegmentData']): string {
+  const speed = Math.round(flow.currentSpeed);
+  const freeFlowSpeed = Math.round(flow.freeFlowSpeed);
+  const condition = flow.roadClosure
+    ? 'TomTom reports this road segment is closed.'
+    : freeFlowSpeed === 0
+      ? 'A free-flow comparison is not available for this road segment.'
+      : speed === 0
+        ? 'Traffic appears stationary.'
+        : speed / freeFlowSpeed < 0.25
+          ? 'Traffic is very heavy.'
+          : speed / freeFlowSpeed < 0.5
+            ? 'Traffic is heavy.'
+            : speed / freeFlowSpeed < 0.8
+              ? 'Traffic is moving slowly.'
+              : 'Traffic is moving close to free-flow speed.';
+  const speedComparison = freeFlowSpeed > 0
+    ? ` Current speed is ${speed} km/h, compared with ${freeFlowSpeed} km/h in free-flow conditions.`
+    : ` Current speed is ${speed} km/h.`;
+  const confidenceNote = flow.confidence < 0.5
+    ? ` The reading has low confidence (${Math.round(flow.confidence * 100)}%), so treat it as approximate.`
+    : '';
+  const checkedAt = new Intl.DateTimeFormat('en-KE', {
+    hour: 'numeric',
+    minute: '2-digit',
+    timeZone: 'Africa/Nairobi',
+  }).format(new Date());
+
+  return `TomTom traffic near your current location, checked at ${checkedAt} EAT: ${condition}${speedComparison} This describes the closest mapped road segment, not the whole area.${confidenceNote}`;
+}
+
+function isTrafficQuestion(question: string): boolean {
+  return /\b(?:traffic|congestion|traffic jam|rush hour|road conditions?|road closure)\b/i.test(question);
 }
 
 function isFuelPriceQuestion(question: string): boolean {

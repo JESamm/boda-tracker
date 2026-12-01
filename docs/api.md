@@ -56,7 +56,7 @@
 | GET | `/api/v1/maps/tiles/:z/:x/:y` | No | Proxy and cache an OpenStreetMap raster tile; tile coordinates are validated |
 | GET | `/api/v1/maps/places?input=...` | Rider | Search place names and coordinates through the public Photon demo |
 | POST | `/api/v1/maps/routes` | Rider | Return up to three OSRM driving-profile route previews ordered by distance |
-| POST | `/api/v1/chat` | Rider | Answer rider questions through the configured Groq model; map requests are handed to Maps and pump-price questions use EPRA data |
+| POST | `/api/v1/chat` | Rider | Answer general rider questions through Groq, pump-price questions through EPRA, and nearby-traffic questions through TomTom using an optional rider location that is not forwarded to Groq |
 
 The one-time `npm run admin:create --workspace @boda-tracker/api` command bootstraps the initial `PLATFORM_ADMIN` after the database migration. The bootstrap is protected by a PostgreSQL advisory lock and refuses to create another platform admin after the first exists.
 

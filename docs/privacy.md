@@ -10,7 +10,11 @@ The rider app lets riders report operating expenses (fuel, parking, maintenance,
 
 ## Rider assistant
 
-When a rider sends a general question, the app sends the recent chat messages (up to eight) to the Boda-Tracker API, which forwards them to Groq using server-side credentials. The app does not add account records, trip or expense history, or device GPS to that request. Riders are warned not to include passwords, verification codes, account details, or exact locations; Groq processes submitted text under its applicable terms. Fuel-price questions are answered separately using the public EPRA pump-price page and its published validity dates. Map and directions requests are handled by the app’s Maps feature and are not sent to Groq. Chat messages are held in app memory for the active screen session and are not saved to the Boda-Tracker database.
+When a rider sends a general question, the app sends the recent chat messages (up to eight) to the Boda-Tracker API, which forwards them to Groq using server-side credentials. The app does not add account records, trip or expense history, or device GPS to that request. Riders are warned not to include passwords, verification codes, account details, or exact locations; Groq processes submitted text under its applicable terms. Fuel-price questions are answered separately using the public EPRA pump-price page and its published validity dates.
+
+When a rider asks about nearby traffic, the app requests foreground location permission and obtains a current position. It sends the coordinates to the Boda-Tracker API only for that traffic request; the API uses them for a TomTom Flow Segment Data lookup. Those coordinates are not forwarded to Groq, included in chat history, or stored in the Boda-Tracker database. TomTom receives the coordinates under its own terms and privacy policy. If location permission is denied, the lookup is not made. Maps and directions requests continue to use the Maps feature; its OpenStreetMap tiles, Photon place search, and OSRM car-profile route estimates do not provide live traffic.
+
+Chat messages are held in app memory for the active screen session and are not saved to the Boda-Tracker database.
 
 ## Implemented safeguards and remaining pilot requirements
 

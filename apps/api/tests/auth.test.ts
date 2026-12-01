@@ -1706,6 +1706,73 @@ describe('rider chat endpoints', () => {
     expect(response.body.data.action).toBe('open_maps');
   });
 
+  it('answers nearby traffic questions from TomTom without sending coordinates to Groq', async () => {
+    let requestCount = 0;
+    const fetcher: typeof fetch = async (input, init) => {
+      requestCount += 1;
+      const url = new URL(String(input));
+      expect(url.origin).toBe('https://api.tomtom.com');
+      expect(url.pathname).toBe('/traffic/services/4/flowSegmentData/absolute/14/json');
+      expect(url.searchParams.get('key')).toBe('test-tomtom-key');
+      expect(url.searchParams.get('point')).toBe('-1.2864,36.8172');
+      expect(new Headers(init?.headers).get('accept')).toBe('application/json');
+      return new Response(JSON.stringify({
+        flowSegmentData: {
+          currentSpeed: 12,
+          freeFlowSpeed: 50,
+          confidence: 0.9,
+          roadClosure: false,
+        },
+      }), { status: 200 });
+    };
+    const { app, getLastOtpCode } = createTestApi(
+      'RIDER',
+      undefined,
+      undefined,
+      undefined,
+      undefined,
+      { tomtomApiKey: 'test-tomtom-key', groqApiKey: 'unused-groq-key', groqModel: 'unused-model', fetcher },
+    );
+    const login = await signInAsRider(app, getLastOtpCode);
+    const response = await request(app)
+      .post('/api/v1/chat')
+      .set({ Authorization: `Bearer ${login.body.accessToken}` })
+      .send({
+        messages: [{ role: 'user', content: 'How is traffic near me?' }],
+        location: { latitude: -1.2864, longitude: 36.8172 },
+      });
+
+    expect(response.status).toBe(200);
+    expect(response.body.data.source).toBe('TomTom Traffic');
+    expect(response.body.data.reply).toContain('Traffic is very heavy.');
+    expect(response.body.data.reply).toContain('12 km/h');
+    expect(response.text).not.toContain('test-tomtom-key');
+    expect(response.text).not.toContain('-1.2864');
+    expect(requestCount).toBe(1);
+  });
+
+  it('reports live traffic as unconfigured until a TomTom key is provided', async () => {
+    const { app, getLastOtpCode } = createTestApi(
+      'RIDER',
+      undefined,
+      undefined,
+      undefined,
+      undefined,
+      { fetcher: async () => { throw new Error('No external call expected.'); } },
+    );
+    const login = await signInAsRider(app, getLastOtpCode);
+    const response = await request(app)
+      .post('/api/v1/chat')
+      .set({ Authorization: `Bearer ${login.body.accessToken}` })
+      .send({
+        messages: [{ role: 'user', content: 'How is traffic near me?' }],
+        location: { latitude: -1.2864, longitude: 36.8172 },
+      });
+
+    expect(response.status).toBe(503);
+    expect(response.body.error.code).toBe('TRAFFIC_NOT_CONFIGURED');
+  });
+
   it('answers fuel price questions from EPRA and warns when the published period has expired', async () => {
     const html = `
       <table>

@@ -49,4 +49,14 @@ describe('API environment validation', () => {
     expect(env.GROQ_API_KEY).toBeUndefined();
     expect(env.GROQ_MODEL).toBeUndefined();
   });
+
+  it('treats a blank TomTom key as unconfigured', () => {
+    const env = loadEnv({
+      APP_ENV: 'development',
+      DATABASE_URL: databaseUrl,
+      TOMTOM_API_KEY: '  ',
+    });
+
+    expect(env.TOMTOM_API_KEY).toBeUndefined();
+  });
 });

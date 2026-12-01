@@ -43,6 +43,7 @@ const app = createApp({
   chat: {
     ...(env.GROQ_API_KEY ? { groqApiKey: env.GROQ_API_KEY } : {}),
     ...(env.GROQ_MODEL ? { groqModel: env.GROQ_MODEL } : {}),
+    ...(env.TOMTOM_API_KEY ? { tomtomApiKey: env.TOMTOM_API_KEY } : {}),
   },
   database: {
     async ping() {

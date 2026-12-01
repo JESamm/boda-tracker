@@ -20,6 +20,10 @@ const envSchema = z.object({
     (value) => typeof value === 'string' && !value.trim() ? undefined : value,
     z.string().optional(),
   ),
+  TOMTOM_API_KEY: z.preprocess(
+    (value) => typeof value === 'string' && !value.trim() ? undefined : value,
+    z.string().optional(),
+  ),
   BREVO_SENDER_EMAIL: z.preprocess(
     (value) => typeof value === 'string' && !value.trim() ? undefined : value,
     z.string().email().optional(),
