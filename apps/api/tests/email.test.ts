@@ -30,6 +30,28 @@ describe('Brevo email sender', () => {
     });
   });
 
+  it('sends rider invitations with account creation instructions and no verification code', async () => {
+    const fetchMock = vi.fn(async (_input: RequestInfo | URL, _init?: RequestInit) =>
+      new Response(null, { status: 201 }));
+    vi.stubGlobal('fetch', fetchMock);
+    const sender = new BrevoEmailSender({
+      apiKey: 'test-api-key',
+      senderEmail: 'verified@example.com',
+      senderName: 'Boda-Tracker',
+    });
+
+    await sender.sendRiderInvitation('rider@example.com', 'Rider One', 'Example SACCO');
+
+    const [, options] = fetchMock.mock.calls[0] ?? [];
+    const message = JSON.parse(String(options?.body)) as { subject: string; textContent: string };
+    expect(message.subject).toBe('You have been added to Example SACCO on Boda-Tracker');
+    expect(message.textContent).toContain('Hello Rider One');
+    expect(message.textContent).toContain('Create an invited rider account');
+    expect(message.textContent).toContain('create your password');
+    expect(message.textContent).toContain('verification code after you submit your password');
+    expect(message.textContent).not.toMatch(/\b\d{6}\b/);
+  });
+
   it('reports provider rejection and refuses to send without configuration', async () => {
     vi.stubGlobal('fetch', vi.fn(async () => new Response('rejected', { status: 401 })));
     const sender = new BrevoEmailSender({

@@ -49,6 +49,9 @@ export function createApp({
     async sendVerificationCode() {
       throw new Error('No email sender is configured for this application instance.');
     },
+    async sendRiderInvitation() {
+      throw new Error('No email sender is configured for this application instance.');
+    },
   };
 
   app.disable('x-powered-by');

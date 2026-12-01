@@ -1,12 +1,13 @@
 import Link from 'next/link';
 import { DashboardShell } from './components/dashboard-shell';
+import { checkApiReadiness } from './lib/api-health';
 import { requireDashboardSession } from './lib/require-session';
 
 const overviewMetrics = [
-  { label: 'Active riders', value: '—', detail: 'Live data not connected', tone: 'green' },
-  { label: 'Vehicles in fleet', value: '—', detail: 'Live data not connected', tone: 'blue' },
-  { label: 'Trips today', value: '—', detail: 'Live data not connected', tone: 'amber' },
-  { label: 'Reported expenses', value: '—', detail: 'Live data not connected', tone: 'violet' },
+  { label: 'Active riders', value: '—', detail: 'Overview metrics not yet available', tone: 'green' },
+  { label: 'Vehicles in fleet', value: '—', detail: 'Overview metrics not yet available', tone: 'blue' },
+  { label: 'Trips today', value: '—', detail: 'Overview metrics not yet available', tone: 'amber' },
+  { label: 'Reported expenses', value: '—', detail: 'Overview metrics not yet available', tone: 'violet' },
 ] as const;
 
 const modules = [
@@ -17,6 +18,7 @@ const modules = [
 
 export default async function HomePage() {
   await requireDashboardSession();
+  const apiReady = await checkApiReadiness();
 
   return (
     <DashboardShell activeSection="overview">
@@ -32,10 +34,16 @@ export default async function HomePage() {
       <section className="connection-banner" aria-label="Workspace connection status">
         <span className="connection-icon" aria-hidden="true">i</span>
         <div>
-          <strong>Your workspace is not connected to a SACCO yet</strong>
-          <p>This preview contains no operational records. Connect the API and provision a SACCO to see live information.</p>
+          <strong>
+            {apiReady ? 'API and live database are connected' : 'API/database connection could not be confirmed'}
+          </strong>
+          <p>
+            {apiReady
+              ? 'The API and database are healthy. Overview totals and activity summaries are not yet connected to live operational records.'
+              : 'The dashboard could not confirm API and database health. Refresh the page; if this continues, contact support.'}
+          </p>
         </div>
-        <span className="connection-status">Awaiting setup</span>
+        <span className="connection-status">{apiReady ? 'Connected' : 'Unavailable'}</span>
       </section>
 
       <section className="metrics-grid" aria-label="Operations summary">
@@ -66,7 +74,11 @@ export default async function HomePage() {
               <span className="empty-pin">•</span>
             </div>
             <strong>No activity to show yet</strong>
-            <p>When your SACCO is connected, recorded work sessions and trips will appear here.</p>
+            <p>
+              {apiReady
+                ? 'The API and database are connected; live activity summaries are not yet available on this overview.'
+                : 'Activity summaries are unavailable until the API and database connection is restored.'}
+            </p>
           </div>
         </article>
 
@@ -80,8 +92,8 @@ export default async function HomePage() {
           <ol className="setup-list">
             <li>
               <span className="setup-step">1</span>
-              <div><strong>Connect the API and database</strong><p>Enable secure, persistent storage for SACCO records.</p></div>
-              <span className="step-status">Needed</span>
+              <div><strong>API and database health</strong><p>Live readiness is checked against the API.</p></div>
+              <span className="step-status">{apiReady ? 'Connected' : 'Unavailable'}</span>
             </li>
             <li>
               <span className="setup-step">2</span>

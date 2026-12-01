@@ -89,8 +89,9 @@ export function DirectoryManagement({ type }: { type: DirectoryType }) {
       if (!response.ok) {
         setError(result.error?.message ?? `Could not create ${type === 'riders' ? 'rider' : 'vehicle'}.`);
         if (type === 'riders'
-          && ['RIDER_CREATED_EMAIL_FAILED', 'VERIFICATION_RATE_LIMITED'].includes(result.error?.code ?? '')) {
+          && result.error?.code === 'RIDER_CREATED_INVITATION_FAILED') {
           setRiderForm(emptyRiderForm);
+          setError('The rider account was created, but the invitation email could not be sent. Share the sign-up steps directly.');
           await loadPage();
         }
         return;
@@ -100,7 +101,7 @@ export function DirectoryManagement({ type }: { type: DirectoryType }) {
       setRiderForm(emptyRiderForm);
       setVehicleForm(emptyVehicleForm);
       setNotice(type === 'riders'
-        ? 'Rider account created and an activation code was sent by email. The rider can verify their email and set a password in the Boda-Tracker app.'
+        ? 'Rider added to your SACCO. An invitation email was sent with instructions to create a password and verify their account in the Boda-Tracker Rider app.'
         : 'Vehicle registered to this SACCO.');
     } catch {
       setError('The request could not be confirmed. Check the directory before retrying.');
@@ -135,7 +136,7 @@ export function DirectoryManagement({ type }: { type: DirectoryType }) {
       }
       if (!response.ok) {
         setError(result.error?.message ?? 'Could not update this rider account.');
-        if (['RIDER_UPDATED_EMAIL_FAILED', 'VERIFICATION_RATE_LIMITED'].includes(result.error?.code ?? '')) {
+        if (['RIDER_UPDATED_EMAIL_FAILED', 'RIDER_UPDATED_INVITATION_FAILED', 'VERIFICATION_RATE_LIMITED'].includes(result.error?.code ?? '')) {
           setEditingRiderId(null);
         }
         return;
@@ -144,7 +145,7 @@ export function DirectoryManagement({ type }: { type: DirectoryType }) {
       const changedEmail = records?.find((record) => record.id === editingRiderId)?.email !== result.data.email;
       setEditingRiderId(null);
       setNotice(changedEmail && result.data.email
-        ? 'Rider details updated. A verification code was sent to the new email address.'
+        ? result.message ?? 'Rider details updated. A verification code was sent to the new email address.'
         : 'Rider details updated.');
     } catch {
       setError('The update could not be confirmed. Reload the rider directory before retrying.');
@@ -359,7 +360,7 @@ export function DirectoryManagement({ type }: { type: DirectoryType }) {
               <input id="rider-phone" autoComplete="username" inputMode="tel" maxLength={20} onChange={(event) => setRiderForm((current) => ({ ...current, phoneNumber: event.target.value }))} placeholder="+254 7XX XXX XXX" required value={riderForm.phoneNumber} />
               <label htmlFor="rider-email">Email address</label>
               <input id="rider-email" autoComplete="email" inputMode="email" maxLength={254} onChange={(event) => setRiderForm((current) => ({ ...current, email: event.target.value }))} required type="email" value={riderForm.email} />
-              <p className="sacco-password-note">The rider receives an email confirmation code and creates their own password in the app. Passwords are never sent by email or SMS.</p>
+              <p className="sacco-password-note">The rider receives an invitation without a code. They create a password in the app first, then receive an email verification code.</p>
             </>
           ) : (
             <>
@@ -378,7 +379,7 @@ export function DirectoryManagement({ type }: { type: DirectoryType }) {
             </>
           )}
           <button className="login-submit sacco-submit" disabled={isSubmitting} type="submit">
-            {isSubmitting ? 'Saving…' : type === 'riders' ? 'Create rider account' : 'Register vehicle'}
+            {isSubmitting ? 'Saving…' : type === 'riders' ? 'Add rider to SACCO' : 'Register vehicle'}
           </button>
         </form>
       </section>

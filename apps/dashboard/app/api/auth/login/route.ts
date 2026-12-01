@@ -46,10 +46,21 @@ export async function POST(request: NextRequest) {
       message: payload.message,
     }, { status: 202 });
   }
-  if (!upstream.ok || !payload?.accessToken || !payload.refreshToken || !payload.user) {
+  if (!upstream.ok) {
     return NextResponse.json(
-      payload?.error ?? { code: 'SIGN_IN_FAILED', message: 'Sign-in failed. Check your details and try again.' },
-      { status: upstream.status || 502 },
+      {
+        error: payload?.error ?? {
+          code: 'SIGN_IN_FAILED',
+          message: payload?.message ?? 'Sign-in failed. Check your details and try again.',
+        },
+      },
+      { status: upstream.status },
+    );
+  }
+  if (!payload?.accessToken || !payload.refreshToken || !payload.user) {
+    return NextResponse.json(
+      { error: { code: 'INVALID_API_RESPONSE', message: 'The sign-in service returned an invalid response.' } },
+      { status: 502 },
     );
   }
 

@@ -555,7 +555,13 @@ const app = createApp({
     async getRiderWorkspace(saccoId, riderId) {
       const [assignment, workSession] = await Promise.all([
         prisma.vehicleAssignment.findFirst({
-          where: { saccoId, riderId, status: 'ACTIVE' },
+          where: {
+            saccoId,
+            riderId,
+            status: 'ACTIVE',
+            rider: { status: 'ACTIVE' },
+            vehicle: { status: 'ACTIVE' },
+          },
           orderBy: { assignedAt: 'desc' },
           include: {
             rider: { select: { id: true, fullName: true, phoneNumber: true } },

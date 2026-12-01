@@ -326,7 +326,7 @@ export default function App() {
       }
       setLoginStep('activation-code');
       setVerificationCode('');
-      setLoginNotice('If this email has an invited rider account, an activation code has been sent.');
+      setLoginNotice('If this email has an invited rider account, a verification code has been sent. Enter it to activate your account.');
     } catch {
       setError('Could not reach the activation service. Check your connection and try again.');
     } finally {
@@ -524,6 +524,21 @@ export default function App() {
     }
   }
 
+  async function refreshRiderWorkspace() {
+    if (!session) return;
+    setError('');
+    setIsWorkspaceLoading(true);
+    try {
+      setRiderWorkspace(await fetchRiderWorkspace(session.accessToken));
+    } catch (cause: unknown) {
+      setError(cause instanceof Error
+        ? cause.message
+        : 'Could not load your rider workday. Check your connection and try again.');
+    } finally {
+      setIsWorkspaceLoading(false);
+    }
+  }
+
   async function changeWorkSession(action: 'start' | 'end') {
     if (!session || (action === 'start' && !riderWorkspace?.assignment)) return;
     if (action === 'end' && !riderWorkspace?.workSession) return;
@@ -669,9 +684,11 @@ export default function App() {
         {activeTab === 'Today' && (
           <TodayScreen
             dateLabel={todayLabel}
+            error={error}
             isLoading={isWorkspaceLoading}
             isSubmitting={isWorkSessionSubmitting}
             onEndShift={() => void changeWorkSession('end')}
+            onRefreshWorkspace={() => void refreshRiderWorkspace()}
             onStartShift={() => void changeWorkSession('start')}
             session={session}
             setActiveTab={setActiveTab}
@@ -738,7 +755,7 @@ export default function App() {
             signOut={() => void signOut()}
           />
         )}
-        {error && activeTab !== 'Account' && (
+        {error && activeTab !== 'Account' && activeTab !== 'Today' && (
           <Text accessibilityRole="alert" style={styles.inlineError}>{error}</Text>
         )}
       </ScrollView>
@@ -835,7 +852,7 @@ function LoginScreen({
               {loginStep === 'credentials'
                 ? 'Your day starts here.'
                 : loginStep.startsWith('activation')
-                  ? 'Activate your account.'
+                  ? loginStep === 'activation-email' ? 'Create your account.' : 'Verify your email.'
                   : `Verify your ${loginMethod === 'email' ? 'email' : 'phone'}.`}
             </Text>
             <Text style={[styles.loginDescription, styles.loginDescriptionOnMap]}>
@@ -844,7 +861,9 @@ function LoginScreen({
                   ? 'Sign in with your email and password. A verification code will be sent to your email.'
                   : 'Sign in with your phone number and password. A verification code will be sent to your phone.'
                 : loginStep.startsWith('activation')
-                  ? 'Set up your rider account using the activation code sent to your email.'
+                  ? loginStep === 'activation-email'
+                    ? 'Use the email your SACCO invited and create a password. We’ll send you a code to verify your email.'
+                    : 'Enter the verification code sent to your email to activate your rider account.'
                   : `Enter the six-digit code sent to your ${loginMethod === 'email' ? 'email' : 'phone'} to finish signing in.`}
             </Text>
           </View>
@@ -902,23 +921,7 @@ function LoginScreen({
                 />
               </>
             )}
-            {(loginStep === 'login-code' || loginStep === 'activation-code') && (
-              <>
-                <Text style={styles.fieldLabel}>Six-digit code</Text>
-                <TextInput
-                  accessibilityLabel="Six-digit verification code"
-                  autoComplete="one-time-code"
-                  keyboardType="number-pad"
-                  maxLength={6}
-                  onChangeText={setVerificationCode}
-                  placeholder="000000"
-                  placeholderTextColor={colors.muted}
-                  style={styles.input}
-                  value={verificationCode}
-                />
-              </>
-            )}
-            {loginStep === 'activation-code' && (
+            {loginStep === 'activation-email' && (
               <>
                 <Text style={[styles.fieldLabel, styles.passwordLabel]}>Create a password</Text>
                 <TextInput
@@ -932,6 +935,22 @@ function LoginScreen({
                   secureTextEntry
                   style={styles.input}
                   value={newPassword}
+                />
+              </>
+            )}
+            {(loginStep === 'login-code' || loginStep === 'activation-code') && (
+              <>
+                <Text style={styles.fieldLabel}>Six-digit code</Text>
+                <TextInput
+                  accessibilityLabel="Six-digit verification code"
+                  autoComplete="one-time-code"
+                  keyboardType="number-pad"
+                  maxLength={6}
+                  onChangeText={setVerificationCode}
+                  placeholder="000000"
+                  placeholderTextColor={colors.muted}
+                  style={styles.input}
+                  value={verificationCode}
                 />
               </>
             )}
@@ -955,7 +974,7 @@ function LoginScreen({
                   </Text>
                 </Pressable>
                 <Pressable accessibilityRole="button" onPress={() => setLoginStep('activation-email')} style={styles.loginSecondaryButton}>
-                  <Text style={styles.loginSecondaryText}>Activate a new rider account</Text>
+                  <Text style={styles.loginSecondaryText}>Create an invited rider account, only if you were invited</Text>
                 </Pressable>
                 <Text style={styles.loginHelp}>Email sign-in is preferred. Phone sign-in remains available.</Text>
               </>
@@ -979,8 +998,8 @@ function LoginScreen({
             {loginStep === 'activation-email' && (
               <>
                 <LoginAction
-                  label="Send activation code"
-                  disabled={isSubmitting || !email.trim()}
+                  label="Create account and send code"
+                  disabled={isSubmitting || !email.trim() || newPassword.length < 14}
                   isSubmitting={isSubmitting}
                   onPress={requestActivationCode}
                 />
@@ -992,8 +1011,8 @@ function LoginScreen({
             {loginStep === 'activation-code' && (
               <>
                 <LoginAction
-                  label="Set password and continue"
-                  disabled={isSubmitting || verificationCode.length !== 6 || newPassword.length < 14}
+                  label="Verify email and activate"
+                  disabled={isSubmitting || verificationCode.length !== 6}
                   isSubmitting={isSubmitting}
                   onPress={completeActivation}
                 />
@@ -1099,18 +1118,22 @@ function MapIllustration() {
 
 function TodayScreen({
   dateLabel,
+  error,
   isLoading,
   isSubmitting,
   onEndShift,
+  onRefreshWorkspace,
   onStartShift,
   session,
   setActiveTab,
   workspace,
 }: {
   dateLabel: string;
+  error: string;
   isLoading: boolean;
   isSubmitting: boolean;
   onEndShift: () => void;
+  onRefreshWorkspace: () => void;
   onStartShift: () => void;
   session: AuthSession;
   setActiveTab: (tab: Tab) => void;
@@ -1119,7 +1142,7 @@ function TodayScreen({
   const firstName = session.user.fullName.trim().split(/\s+/)[0] || 'Rider';
 
   return (
-    <View>
+    <View style={styles.todayGlassCard}>
       <Text style={styles.todayDateLabel}>{dateLabel}</Text>
       <Text style={styles.todayGreeting}>Habari, {firstName}</Text>
       <Text style={styles.todaySubtitle}>Your rider workspace</Text>
@@ -1141,7 +1164,7 @@ function TodayScreen({
 
       <Text style={styles.todaySectionTitle}>Your workspace</Text>
       <Pressable onPress={() => setActiveTab('Trips')} style={styles.featureCard}>
-        <View style={[styles.featureIcon, { backgroundColor: colors.primarySoft }]}>
+        <View style={styles.featureIcon}>
           <Text style={styles.featureIconText}>↗</Text>
         </View>
         <View style={styles.featureCopy}>
@@ -1198,9 +1221,31 @@ function TodayScreen({
             </Pressable>
           </>
         ) : (
-          <Text style={styles.workdayDescription}>
-            No vehicle is assigned to you yet. Ask your SACCO administrator to assign one before starting a shift.
-          </Text>
+          <>
+            <Text style={styles.workdayDescription}>
+              {workspace
+                ? 'No vehicle is assigned to you yet. Ask your SACCO administrator to assign one before starting a shift.'
+                : 'Your vehicle assignment could not be confirmed. Refresh to check again.'}
+            </Text>
+            <Pressable
+              accessibilityRole="button"
+              accessibilityState={{ disabled: true }}
+              disabled
+              style={[styles.workdayButton, styles.disabledShiftButton]}
+            >
+              <Text style={styles.disabledShiftButtonText}>Start shift</Text>
+            </Pressable>
+            <Pressable
+              accessibilityRole="button"
+              disabled={isLoading}
+              onPress={onRefreshWorkspace}
+              style={({ pressed }) => [styles.refreshAssignmentButton, pressed && styles.buttonPressed]}
+            >
+              {isLoading
+                ? <ActivityIndicator color="#9ae2ff" />
+                : <Text style={styles.refreshAssignmentText}>Refresh assignment</Text>}
+            </Pressable>
+          </>
         )}
       </View>
 
@@ -1238,6 +1283,7 @@ function TodayScreen({
       </View>
 
       <Text style={styles.safeNote}>Your information is only visible to you and your SACCO.</Text>
+      {error ? <Text accessibilityRole="alert" style={styles.todayError}>{error}</Text> : null}
     </View>
   );
 }
@@ -1385,6 +1431,8 @@ function MapsScreen({
   const [isLocationTracking, setIsLocationTracking] = useState(false);
   const [isRouteLoading, setIsRouteLoading] = useState(false);
   const [error, setError] = useState('');
+  const { height: windowHeight } = useWindowDimensions();
+  const mapHeight = Math.min(Math.max(windowHeight * 0.62, 420), 640);
 
   useEffect(() => {
     if (isVisible) return;
@@ -1502,10 +1550,6 @@ function MapsScreen({
   }
 
   function chooseMapDestination(event: NativeSyntheticEvent<PressEvent>) {
-    if (!activeTrip) {
-      setError('Use the Start trip button above before choosing a destination.');
-      return;
-    }
     const [longitude, latitude] = event.nativeEvent.lngLat;
     setDestination({ latitude, longitude, name: 'Pinned map location' });
     setSearchText('');
@@ -1635,7 +1679,7 @@ function MapsScreen({
     <View>
       <Text style={styles.dateLabel}>RIDER NAVIGATION</Text>
       <Text style={styles.greeting}>Maps</Text>
-      <Text style={styles.pageSubtitle}>Choose a destination and preview a road route</Text>
+      <Text style={styles.pageSubtitle}>Search for a place or tap the map, then calculate routes</Text>
 
       <View style={styles.mapNotice}>
         <Text style={styles.mapNoticeTitle}>
@@ -1645,16 +1689,16 @@ function MapsScreen({
               ? 'Checking your trip status'
               : isShiftActive
                 ? 'Ready to start your trip?'
-                : 'Start a work shift first'}
+                : 'Plan a route'}
         </Text>
         <Text style={styles.mapNoticeBody}>
           {activeTrip
-            ? 'Choose a destination by searching or tapping the map.'
+            ? 'Search for a destination or tap the map to pin one. You can compare route options below.'
             : isTripStatusLoading
               ? 'Loading your trip and workday status…'
               : isShiftActive
-                ? 'Start a trip when you pick up a passenger. Starting it unlocks destination search and map taps.'
-                : 'A work shift is required before starting a trip. Go to Today to start your shift, then return here.'}
+                ? 'Plan a route now. Start a trip when you pick up a passenger to record the ride.'
+                : 'Route previews are available before a trip. Start a shift to record passenger rides.'}
         </Text>
         {!activeTrip && (
           <Pressable
@@ -1675,11 +1719,26 @@ function MapsScreen({
               </Text>}
           </Pressable>
         )}
-        <Text style={styles.mapNoticeBody}>
-          Map tiles come from OpenStreetMap; search text goes to Photon and route coordinates go to OSRM. These public providers process requests under their own policies; Boda-Tracker does not store them. Route previews use a car profile, not motorcycle navigation.
-        </Text>
       </View>
 
+      <TextInput
+        accessibilityLabel="Search for a destination"
+        onChangeText={(value) => { setSearchText(value); setSuggestions([]); }}
+        placeholder="Search a place or address"
+        placeholderTextColor={colors.muted}
+        style={styles.tripFareInput}
+        value={searchText}
+      />
+      {visibleSuggestions.map((suggestion) => (
+        <Pressable
+          accessibilityRole="button"
+          key={suggestion.placeId}
+          onPress={() => void choosePlace(suggestion)}
+          style={({ pressed }) => [styles.placeSuggestion, pressed && styles.buttonPressed]}
+        >
+          <Text style={styles.placeSuggestionText}>{suggestion.description}</Text>
+        </Pressable>
+      ))}
       <Pressable
         accessibilityRole="button"
         disabled={isLocationLoading}
@@ -1705,26 +1764,7 @@ function MapsScreen({
       )}
       {error ? <Text accessibilityRole="alert" style={styles.loginError}>{error}</Text> : null}
 
-      <TextInput
-        accessibilityLabel="Search for a destination"
-        editable={Boolean(activeTrip)}
-        onChangeText={(value) => { setSearchText(value); setSuggestions([]); }}
-        placeholder="Search a place or address"
-        placeholderTextColor={colors.muted}
-        style={[styles.tripFareInput, !activeTrip && styles.inputDisabled]}
-        value={searchText}
-      />
-      {visibleSuggestions.map((suggestion) => (
-        <Pressable
-          accessibilityRole="button"
-          key={suggestion.placeId}
-          onPress={() => void choosePlace(suggestion)}
-          style={({ pressed }) => [styles.placeSuggestion, pressed && styles.buttonPressed]}
-        >
-          <Text style={styles.placeSuggestionText}>{suggestion.description}</Text>
-        </Pressable>
-      ))}
-      <View style={styles.mapContainer}>
+      <View style={[styles.mapContainer, { height: mapHeight }]}>
         <MapLibreMap
           attribution={false}
           compass
@@ -1777,6 +1817,11 @@ function MapsScreen({
             />
           </GeoJSONSource>
         </MapLibreMap>
+        {!destination && (
+          <View pointerEvents="none" style={styles.mapInstruction}>
+            <Text style={styles.mapInstructionText}>Tap the map to set a destination</Text>
+          </View>
+        )}
         <Pressable
           accessibilityRole="link"
           onPress={() => {
@@ -1791,25 +1836,40 @@ function MapsScreen({
 
       {destination && (
         <View style={styles.destinationCard}>
-          <Text style={styles.destinationLabel}>DESTINATION</Text>
-          <Text style={styles.destinationName}>{destination.name}</Text>
+          <View style={styles.destinationCopy}>
+            <Text style={styles.destinationLabel}>DESTINATION</Text>
+            <Text style={styles.destinationName}>{destination.name}</Text>
+          </View>
+          <Pressable
+            accessibilityRole="button"
+            onPress={() => {
+              setDestination(null);
+              setRoutes([]);
+              setSelectedRouteId(null);
+              setError('');
+            }}
+            style={({ pressed }) => [styles.clearDestinationButton, pressed && styles.buttonPressed]}
+          >
+            <Text style={styles.clearDestinationText}>Clear</Text>
+          </Pressable>
         </View>
       )}
       <Pressable
         accessibilityRole="button"
-        disabled={!activeTrip || !currentLocation || !destination || isRouteLoading}
+        disabled={!currentLocation || !destination || isRouteLoading}
         onPress={() => void findRoutes()}
         style={({ pressed }) => [
           styles.tripPrimaryButton,
-          (!activeTrip || !currentLocation || !destination || isRouteLoading) && styles.buttonDisabled,
+          (!currentLocation || !destination || isRouteLoading) && styles.buttonDisabled,
           pressed && styles.buttonPressed,
         ]}
       >
         {isRouteLoading
           ? <ActivityIndicator color={colors.white} />
-          : <Text style={styles.primaryButtonText}>Find preview route</Text>}
+          : <Text style={styles.primaryButtonText}>Calculate routes</Text>}
       </Pressable>
 
+      {routes.length > 0 && <Text style={styles.routeResultsTitle}>Route options</Text>}
       {routes.map((route, index) => (
         <Pressable
           accessibilityRole="button"
@@ -1830,7 +1890,7 @@ function MapsScreen({
       ))}
 
       <Text style={styles.mapDisclaimer}>
-        Prototype only: routes use a public car-driving profile, not motorcycle routing, and may be incomplete or unavailable. Do not rely on these routes for real rides. Follow road signs and never use the app while riding.
+        Map tiles use OpenStreetMap; place search uses Photon; routes use OSRM’s public car profile, not motorcycle routing. Providers process these requests under their own policies; Boda-Tracker does not store them. Routes may be incomplete or unavailable. Follow road signs and never use the app while riding.
       </Text>
     </View>
   );
@@ -2385,6 +2445,12 @@ const styles = StyleSheet.create({
   dateLabel: { color: colors.accent, fontSize: 10, fontWeight: '700', letterSpacing: 1.4 },
   greeting: { marginTop: 7, color: colors.ink, fontSize: 30, fontWeight: '700', letterSpacing: -0.8 },
   pageSubtitle: { marginTop: 4, color: colors.muted, fontSize: 14 },
+  todayGlassCard: {
+    padding: 18, borderRadius: 18, borderWidth: 1,
+    borderColor: 'rgba(230,246,255,0.3)', backgroundColor: 'rgba(7,35,56,0.78)',
+    shadowColor: '#06243a', shadowOffset: { width: 0, height: 8 },
+    shadowOpacity: 0.22, shadowRadius: 18, elevation: 8,
+  },
   todayDateLabel: { color: '#9ae2ff', fontSize: 10, fontWeight: '700', letterSpacing: 1.4 },
   todayGreeting: { marginTop: 7, color: colors.white, fontSize: 30, fontWeight: '700', letterSpacing: -0.8 },
   todaySubtitle: { marginTop: 4, color: '#d0e3ef', fontSize: 14 },
@@ -2392,44 +2458,53 @@ const styles = StyleSheet.create({
     marginTop: 24, marginBottom: 11, color: colors.white, fontSize: 16, fontWeight: '700',
   },
   welcomeCard: {
-    marginTop: 19, paddingVertical: 5, backgroundColor: colors.canvas,
+    marginTop: 19, paddingVertical: 5,
   },
   welcomeTop: { flexDirection: 'row', alignItems: 'center' },
   statusPill: {
     flexDirection: 'row', alignItems: 'center', gap: 7, paddingHorizontal: 10,
-    paddingVertical: 6, borderRadius: 3, backgroundColor: colors.primarySoft,
+    paddingVertical: 6, borderRadius: 3, backgroundColor: 'rgba(255,255,255,0.1)',
   },
   statusDot: { width: 7, height: 7, borderRadius: 1, backgroundColor: colors.accent },
-  statusText: { color: colors.primaryDark, fontSize: 9, fontWeight: '700', letterSpacing: 0.8 },
-  welcomeTitle: { marginTop: 14, color: colors.ink, fontSize: 25, fontWeight: '700' },
-  welcomeBody: { marginTop: 7, color: colors.muted, fontSize: 13, lineHeight: 20 },
+  statusText: { color: '#d8f3ff', fontSize: 9, fontWeight: '700', letterSpacing: 0.8 },
+  welcomeTitle: { marginTop: 14, color: colors.white, fontSize: 25, fontWeight: '700' },
+  welcomeBody: { marginTop: 7, color: '#d0e3ef', fontSize: 13, lineHeight: 20 },
   sectionTitle: { marginTop: 24, marginBottom: 11, color: colors.ink, fontSize: 16, fontWeight: '700' },
   featureCard: {
-    minHeight: 78, marginBottom: 10, padding: 13, flexDirection: 'row', alignItems: 'center',
-    gap: 12, borderWidth: 1, borderColor: colors.line, borderRadius: 5, backgroundColor: colors.white,
+    minHeight: 76, paddingVertical: 13, flexDirection: 'row', alignItems: 'center',
+    gap: 12, borderTopWidth: 1, borderTopColor: 'rgba(255,255,255,0.16)',
   },
-  featureIcon: { width: 43, height: 43, borderRadius: 4, alignItems: 'center', justifyContent: 'center' },
-  featureIconText: { color: colors.primary, fontSize: 21, fontWeight: '800' },
+  featureIcon: {
+    width: 43, height: 43, borderRadius: 4, alignItems: 'center', justifyContent: 'center',
+    backgroundColor: 'rgba(255,255,255,0.1)',
+  },
+  featureIconText: { color: '#9ae2ff', fontSize: 21, fontWeight: '800' },
   featureCopy: { flex: 1 },
-  featureTitle: { color: colors.ink, fontSize: 14, fontWeight: '800' },
-  featureDescription: { marginTop: 4, color: colors.muted, fontSize: 11, lineHeight: 16 },
-  chevron: { color: colors.muted, fontSize: 25 },
+  featureTitle: { color: colors.white, fontSize: 14, fontWeight: '800' },
+  featureDescription: { marginTop: 4, color: '#c9dce8', fontSize: 11, lineHeight: 16 },
+  chevron: { color: '#c9dce8', fontSize: 25 },
   workdayCard: {
-    marginTop: 12, padding: 16, borderRadius: 5, borderWidth: 1, borderColor: colors.line,
-    backgroundColor: colors.white,
+    paddingTop: 16, paddingBottom: 5, borderTopWidth: 1,
+    borderTopColor: 'rgba(255,255,255,0.16)',
   },
-  workdayTitle: { color: colors.ink, fontSize: 15, fontWeight: '700' },
-  workdayVehicle: { marginTop: 11, color: colors.primaryDark, fontSize: 15, fontWeight: '700' },
-  workdayDescription: { marginTop: 7, color: colors.muted, fontSize: 12, lineHeight: 18 },
+  workdayTitle: { color: colors.white, fontSize: 15, fontWeight: '700' },
+  workdayVehicle: { marginTop: 11, color: '#aee7ff', fontSize: 15, fontWeight: '700' },
+  workdayDescription: { marginTop: 7, color: '#d0e3ef', fontSize: 12, lineHeight: 18 },
   workdayLoading: { flexDirection: 'row', alignItems: 'center', gap: 10, marginTop: 12 },
   workdayButton: {
     minHeight: 44, marginTop: 14, alignItems: 'center', justifyContent: 'center',
-    borderRadius: 4,
+    borderRadius: 5,
   },
   startShiftButton: { backgroundColor: colors.primary },
   startShiftButtonText: { color: colors.white, fontSize: 14, fontWeight: '700' },
-  endShiftButton: { borderWidth: 1, borderColor: '#f1b8b2', backgroundColor: colors.white },
-  endShiftButtonText: { color: colors.red, fontSize: 14, fontWeight: '700' },
+  disabledShiftButton: {
+    borderWidth: 1, borderColor: 'rgba(255,255,255,0.14)', backgroundColor: 'rgba(33,111,153,0.35)',
+  },
+  disabledShiftButtonText: { color: '#c1d9e7', fontSize: 14, fontWeight: '700' },
+  endShiftButton: { borderWidth: 1, borderColor: 'rgba(255,255,255,0.3)', backgroundColor: 'rgba(255,255,255,0.08)' },
+  endShiftButtonText: { color: '#ffd0ca', fontSize: 14, fontWeight: '700' },
+  refreshAssignmentButton: { minHeight: 38, marginTop: 5, alignItems: 'center', justifyContent: 'center' },
+  refreshAssignmentText: { color: '#9ae2ff', fontSize: 12, fontWeight: '700' },
   tripActionCard: {
     marginTop: 20, padding: 16, borderRadius: 5, borderWidth: 1, borderColor: colors.line,
     backgroundColor: colors.white,
@@ -2473,21 +2548,30 @@ const styles = StyleSheet.create({
   placeSuggestionText: { color: colors.ink, fontSize: 12, lineHeight: 18 },
   mapSpinner: { marginTop: 10 },
   mapContainer: {
-    height: 360, marginTop: 14, overflow: 'hidden', borderRadius: 5,
+    marginHorizontal: -20, marginTop: 14, overflow: 'hidden',
     borderWidth: 1, borderColor: colors.line, backgroundColor: colors.line,
   },
   mapView: { flex: 1 },
+  mapInstruction: {
+    position: 'absolute', top: 12, left: 12, paddingHorizontal: 12, paddingVertical: 8,
+    borderRadius: 18, backgroundColor: 'rgba(255,255,255,0.94)',
+  },
+  mapInstructionText: { color: colors.primaryDark, fontSize: 11, fontWeight: '700' },
   mapAttribution: {
     position: 'absolute', right: 6, bottom: 6, paddingHorizontal: 6, paddingVertical: 3,
     borderRadius: 4, backgroundColor: 'rgba(255,255,255,0.9)',
   },
   mapAttributionText: { color: colors.primaryDark, fontSize: 9, fontWeight: '700' },
   destinationCard: {
-    marginTop: 12, padding: 14, borderRadius: 5, borderWidth: 1,
-    borderColor: colors.line, backgroundColor: colors.white,
+    marginTop: 12, padding: 14, flexDirection: 'row', alignItems: 'center', gap: 12,
+    borderRadius: 5, borderWidth: 1, borderColor: colors.line, backgroundColor: colors.white,
   },
+  destinationCopy: { flex: 1 },
   destinationLabel: { color: colors.accent, fontSize: 9, fontWeight: '700', letterSpacing: 1 },
   destinationName: { marginTop: 5, color: colors.ink, fontSize: 13, fontWeight: '700' },
+  clearDestinationButton: { paddingHorizontal: 8, paddingVertical: 7 },
+  clearDestinationText: { color: colors.primary, fontSize: 12, fontWeight: '700' },
+  routeResultsTitle: { marginTop: 18, color: colors.ink, fontSize: 15, fontWeight: '800' },
   routeCard: {
     marginTop: 9, padding: 14, borderWidth: 1, borderColor: colors.line,
     borderRadius: 5, backgroundColor: colors.white,
@@ -2495,22 +2579,22 @@ const styles = StyleSheet.create({
   routeCardSelected: { borderColor: colors.primary, backgroundColor: colors.primarySoft },
   mapDisclaimer: { marginTop: 14, color: colors.muted, fontSize: 10, lineHeight: 15 },
   setupCard: {
-    marginTop: 14, padding: 17, borderRadius: 5, borderWidth: 1, borderColor: colors.line,
-    backgroundColor: colors.white,
+    marginTop: 14, paddingTop: 16, borderTopWidth: 1, borderTopColor: 'rgba(255,255,255,0.16)',
   },
-  setupTitle: { marginBottom: 15, color: colors.ink, fontSize: 15, fontWeight: '800' },
+  setupTitle: { marginBottom: 15, color: colors.white, fontSize: 15, fontWeight: '800' },
   setupRow: { flexDirection: 'row', alignItems: 'center', gap: 11 },
-  setupCheck: { width: 26, height: 26, borderRadius: 3, alignItems: 'center', justifyContent: 'center', backgroundColor: colors.primarySoft },
-  setupCheckText: { color: colors.primary, fontSize: 14, fontWeight: '800' },
-  setupPending: { width: 26, height: 26, borderRadius: 3, alignItems: 'center', justifyContent: 'center', backgroundColor: colors.accentSoft },
-  setupPendingText: { color: colors.accent, fontSize: 12, fontWeight: '700' },
+  setupCheck: { width: 26, height: 26, borderRadius: 3, alignItems: 'center', justifyContent: 'center', backgroundColor: 'rgba(83,210,165,0.16)' },
+  setupCheckText: { color: '#82e2bd', fontSize: 14, fontWeight: '800' },
+  setupPending: { width: 26, height: 26, borderRadius: 3, alignItems: 'center', justifyContent: 'center', backgroundColor: 'rgba(255,195,91,0.14)' },
+  setupPendingText: { color: '#ffd27c', fontSize: 12, fontWeight: '700' },
   setupCopy: { flex: 1 },
-  setupStepTitle: { color: colors.ink, fontSize: 12, fontWeight: '700' },
-  setupStepBody: { marginTop: 3, color: colors.muted, fontSize: 10, lineHeight: 15 },
-  stepDone: { color: colors.primary, fontSize: 9, fontWeight: '700', letterSpacing: 0.7 },
-  stepWait: { color: colors.accent, fontSize: 9, fontWeight: '700', letterSpacing: 0.7 },
-  setupDivider: { height: 1, marginVertical: 13, marginLeft: 37, backgroundColor: colors.line },
-  safeNote: { marginTop: 19, color: colors.muted, fontSize: 11, textAlign: 'center' },
+  setupStepTitle: { color: colors.white, fontSize: 12, fontWeight: '700' },
+  setupStepBody: { marginTop: 3, color: '#c9dce8', fontSize: 10, lineHeight: 15 },
+  stepDone: { color: '#82e2bd', fontSize: 9, fontWeight: '700', letterSpacing: 0.7 },
+  stepWait: { color: '#ffd27c', fontSize: 9, fontWeight: '700', letterSpacing: 0.7 },
+  setupDivider: { height: 1, marginVertical: 13, marginLeft: 37, backgroundColor: 'rgba(255,255,255,0.12)' },
+  safeNote: { marginTop: 19, color: '#c9dce8', fontSize: 11, textAlign: 'center' },
+  todayError: { marginTop: 12, color: '#ffd0ca', fontSize: 12, lineHeight: 18 },
   emptyCard: {
     marginTop: 25, paddingHorizontal: 24, paddingVertical: 31, alignItems: 'center',
     borderWidth: 1, borderColor: colors.line, borderRadius: 5, backgroundColor: colors.white,

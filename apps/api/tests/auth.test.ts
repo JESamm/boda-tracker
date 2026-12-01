@@ -56,6 +56,7 @@ function createTestApi(
   }> = [];
   let latestSmsCode = '';
   let latestEmailCode = '';
+  let latestEmailInvitation: { email: string; riderName: string; saccoName: string } | null = null;
   let emailDeliveryFailure = false;
   const revokedAll = vi.fn(async () => undefined);
   const repository: AuthRepository = {
@@ -205,6 +206,10 @@ function createTestApi(
         if (emailDeliveryFailure) throw new Error('Configured test email delivery failure.');
         latestEmailCode = code;
       },
+      async sendRiderInvitation(email, riderName, saccoName) {
+        if (emailDeliveryFailure) throw new Error('Configured test email delivery failure.');
+        latestEmailInvitation = { email, riderName, saccoName };
+      },
     },
   });
 
@@ -217,6 +222,9 @@ function createTestApi(
     },
     getLastEmailCode() {
       return latestEmailCode;
+    },
+    getLastEmailInvitation() {
+      return latestEmailInvitation;
     },
     setEmailVerifiedAt(value: Date | null) {
       account = { ...account, emailVerifiedAt: value };
@@ -775,7 +783,8 @@ describe('tenant-scoped rider and fleet directory', () => {
       async listVehicles() { return { data: [], nextCursor: null }; },
       async createVehicle() { throw new Error('Not used in rider test.'); },
     };
-    const { app, getLastEmailCode } = createTestApi('SACCO_ADMIN', undefined, directoryRepository);
+    const testApi = createTestApi('SACCO_ADMIN', undefined, directoryRepository);
+    const { app, getLastEmailCode, getLastEmailInvitation } = testApi;
     const login = await request(app)
       .post('/api/v1/auth/login')
       .send({ phoneNumber, password });
@@ -807,13 +816,46 @@ describe('tenant-scoped rider and fleet directory', () => {
         email: 'rider@example.com',
       });
     expect(validCreate.status).toBe(201);
-    expect(getLastEmailCode()).toMatch(/^\d{6}$/);
+      expect(getLastEmailCode()).toBe('');
+      expect(getLastEmailInvitation()).toEqual({
+        email: 'rider@example.com',
+        riderName: 'Rider One',
+        saccoName: 'Test SACCO',
+      });
     expect(createInput?.saccoId).toBe('sacco-1');
     expect(createInput?.phoneNumber).toBe('+254733333333');
     expect(createInput?.passwordHash).toMatch(/^\$scrypt\$/);
+
+      testApi.setAdditionalAccount({
+        id: 'rider-1',
+        fullName: 'Rider One',
+        phoneNumber: '+254733333333',
+        email: 'rider@example.com',
+        emailVerifiedAt: null,
+        passwordHash: createInput?.passwordHash ?? '',
+        role: 'RIDER',
+        saccoId: 'sacco-1',
+        saccoName: 'Test SACCO',
+        saccoStatus: 'ACTIVE',
+        status: 'INVITED',
+      });
+      const requestedCode = await request(app)
+        .post('/api/v1/auth/email/verification/request')
+        .send({ email: 'rider@example.com' });
+      expect(requestedCode.status).toBe(202);
+      expect(getLastEmailCode()).toMatch(/^\d{6}$/);
+
+      const activated = await request(app)
+        .post('/api/v1/auth/activation/email/complete')
+        .send({
+          email: 'rider@example.com',
+          code: getLastEmailCode(),
+          password: 'a-new-secure-rider-password-123',
+        });
+      expect(activated.status).toBe(204);
   });
 
-  it('updates rider details within the authenticated SACCO and verifies a changed email', async () => {
+  it('updates an invited rider email with a no-code invitation', async () => {
     const riderAccount: AuthAccount = {
       id: 'rider-1',
       fullName: 'Rider One',
@@ -873,8 +915,14 @@ describe('tenant-scoped rider and fleet directory', () => {
       saccoId: 'sacco-1',
       actorUserId: 'user-1',
     });
-    expect(testApi.getLastEmailCode()).toMatch(/^\d{6}$/);
+    expect(testApi.getLastEmailCode()).toBe('');
+    expect(testApi.getLastEmailInvitation()).toEqual({
+      email: 'rider@example.com',
+      riderName: 'Rider One',
+      saccoName: 'Test SACCO',
+    });
     expect(updated.body.data.email).toBe('rider@example.com');
+    expect(updated.body.message).toMatch(/create a password/);
   });
 
   it('deactivates riders using the authenticated SACCO scope', async () => {

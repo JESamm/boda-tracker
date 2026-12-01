@@ -7,9 +7,9 @@
 - Production-safe readiness error response that does not include database exception details.
 - Passwords use Node.js `scrypt` with a random 128-bit salt and fixed, versioned parameters.
 - Email is the preferred login; new account emails are unique and must be confirmed. Every email/password login requires a one-time email code. Phone-number login remains available for existing users and returns a generic credential failure for unknown accounts and incorrect passwords.
-- Rider password sign-in requires a one-time SMS code before tokens are issued; activation codes let invited riders set their own passwords without sending passwords by SMS.
+- Rider password sign-in requires a one-time SMS code before tokens are issued; invited riders create a password in the app before requesting the email code that activates their account.
 - Verification codes are HMAC-hashed, expire after 10 minutes, allow five guesses, and have per-account and per-IP send limits.
-- Brevo transactional email sends confirmation, sign-in, and rider activation codes; keep its API key in private API-service configuration and verify the sender address.
+- Brevo transactional email sends invitations, confirmation codes, and sign-in codes; keep its API key in private API-service configuration and verify the sender address.
 - Rider password changes require a phone verification code and revoke refresh sessions.
 - Access tokens are HS256-signed and expire after 15 minutes. Protected requests re-check the user's account and SACCO status.
 - Refresh tokens are random opaque values. Only SHA-256 hashes are stored; refresh uses atomic one-time rotation and reuse revokes active sessions.

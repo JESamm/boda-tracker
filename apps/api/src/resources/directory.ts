@@ -7,7 +7,6 @@ import {
   issueEmailVerificationCode,
   requireRoles,
   VerificationRateLimitError,
-  type AuthAccount,
   type AuthRepository,
 } from '../auth/auth.js';
 import type { EmailSender } from '../email/brevo.js';
@@ -155,30 +154,22 @@ export function createDirectoryRouter(
         saccoId: actor.saccoId,
         actorUserId: actor.id,
       });
-      const account: AuthAccount = {
-        ...rider,
-        emailVerifiedAt: null,
-        role: 'RIDER',
-        saccoId: actor.saccoId,
-        saccoName: actor.saccoName,
-        saccoStatus: 'ACTIVE',
-        passwordHash,
-      };
       try {
-        await issueEmailVerificationCode(authRepository, emailSender, account, 'EMAIL_VERIFICATION', accessTokenSecret);
+        await emailSender.sendRiderInvitation(
+          rider.email ?? input.data.email.trim().toLowerCase(),
+          rider.fullName,
+          actor.saccoName ?? 'your SACCO',
+        );
       } catch (error) {
-        const rateLimited = error instanceof VerificationRateLimitError;
-        if (!rateLimited) {
-          console.error(JSON.stringify({
-            level: 'error',
-            message: 'Rider activation email delivery failed',
-            errorType: error instanceof Error ? error.name : 'UnknownError',
-          }));
-        }
-        response.status(rateLimited ? 429 : 503).json({
+        console.error(JSON.stringify({
+          level: 'error',
+          message: 'Rider invitation email delivery failed',
+          errorType: error instanceof Error ? error.name : 'UnknownError',
+        }));
+        response.status(503).json({
           error: {
-            code: rateLimited ? 'VERIFICATION_RATE_LIMITED' : 'RIDER_CREATED_EMAIL_FAILED',
-            message: 'The rider account was created, but the activation email could not be sent. The rider can request a new code in the app.',
+            code: 'RIDER_CREATED_INVITATION_FAILED',
+            message: 'The rider account was created, but the invitation email could not be sent. Share the app sign-up instructions directly.',
           },
         });
         return;
@@ -235,37 +226,59 @@ export function createDirectoryRouter(
       }
 
       const emailChanged = previousAccount?.email !== rider.email;
+      let invitationSent = false;
       if (emailChanged && rider.email) {
         const updatedAccount = await authRepository.findUserById(rider.id);
         if (!updatedAccount) throw new Error('Updated rider account could not be loaded for email verification.');
         try {
-          await issueEmailVerificationCode(
-            authRepository,
-            emailSender,
-            updatedAccount,
-            'EMAIL_VERIFICATION',
-            accessTokenSecret,
-          );
+          if (updatedAccount.status === 'INVITED') {
+            await emailSender.sendRiderInvitation(
+              updatedAccount.email ?? rider.email,
+              updatedAccount.fullName,
+              updatedAccount.saccoName ?? 'your SACCO',
+            );
+            invitationSent = true;
+          } else {
+            await issueEmailVerificationCode(
+              authRepository,
+              emailSender,
+              updatedAccount,
+              'EMAIL_VERIFICATION',
+              accessTokenSecret,
+            );
+          }
         } catch (error) {
           const rateLimited = error instanceof VerificationRateLimitError;
+          const invitationFailed = updatedAccount.status === 'INVITED';
           if (!rateLimited) {
             console.error(JSON.stringify({
               level: 'error',
-              message: 'Rider email update verification delivery failed',
+              message: invitationFailed
+                ? 'Rider email update invitation delivery failed'
+                : 'Rider email update verification delivery failed',
               errorType: error instanceof Error ? error.name : 'UnknownError',
             }));
           }
           response.status(rateLimited ? 429 : 503).json({
             data: rider,
             error: {
-              code: rateLimited ? 'VERIFICATION_RATE_LIMITED' : 'RIDER_UPDATED_EMAIL_FAILED',
-              message: 'The rider details were saved, but an email verification code could not be sent. Resend the code from the rider app after delivery is available.',
+              code: rateLimited
+                ? 'VERIFICATION_RATE_LIMITED'
+                : invitationFailed ? 'RIDER_UPDATED_INVITATION_FAILED' : 'RIDER_UPDATED_EMAIL_FAILED',
+              message: invitationFailed
+                ? 'Rider details were updated, but the invitation email could not be sent.'
+                : 'The rider details were saved, but an email verification code could not be sent. Resend the code from the rider app after delivery is available.',
             },
           });
           return;
         }
       }
-      response.status(200).json({ data: rider });
+      response.status(200).json({
+        data: rider,
+        ...(invitationSent
+          ? { message: 'Rider invitation sent. They can create a password in the app and then verify their email.' }
+          : {}),
+      });
     } catch (error) {
       if (isUniqueConstraintError(error)) {
         response.status(409).json({
