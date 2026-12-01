@@ -103,13 +103,36 @@ export function createAuthRouter(
       account?.passwordHash ?? fakePasswordHash,
     );
 
-    if (!account
-      || !passwordMatches
-      || account.status !== 'ACTIVE'
-      || account.saccoStatus === 'SUSPENDED'
-      || (account.role !== 'PLATFORM_ADMIN' && !account.saccoId)) {
+    // Keep unknown accounts and incorrect passwords indistinguishable to prevent account enumeration.
+    if (!account || !passwordMatches) {
       response.status(401).json({
-        error: { code: 'INVALID_CREDENTIALS', message: 'Email/phone number or password is incorrect.' },
+        error: { code: 'INVALID_CREDENTIALS', message: 'The email/phone number or password is incorrect. Check your details and try again.' },
+      });
+      return;
+    }
+
+    // Only reveal account/workspace state after the password has been verified.
+    if (account.status === 'SUSPENDED') {
+      response.status(403).json({
+        error: { code: 'ACCOUNT_SUSPENDED', message: 'This account has been suspended. Contact your SACCO administrator or Boda-Tracker support for help.' },
+      });
+      return;
+    }
+    if (account.status !== 'ACTIVE') {
+      response.status(403).json({
+        error: { code: 'ACCOUNT_NOT_ACTIVE', message: 'This account has not been activated yet. Contact your SACCO administrator for assistance.' },
+      });
+      return;
+    }
+    if (account.saccoStatus === 'SUSPENDED') {
+      response.status(403).json({
+        error: { code: 'SACCO_SUSPENDED', message: 'Your SACCO workspace is currently suspended. Contact Boda-Tracker support for assistance.' },
+      });
+      return;
+    }
+    if (account.role !== 'PLATFORM_ADMIN' && !account.saccoId) {
+      response.status(403).json({
+        error: { code: 'SACCO_NOT_LINKED', message: 'Your administrator account is not linked to a SACCO workspace. Contact Boda-Tracker support to fix the account setup.' },
       });
       return;
     }
