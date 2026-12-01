@@ -5,7 +5,18 @@ import { loadEnv } from './config/env.js';
 import { prisma } from './db/prisma.js';
 import { createPublicMapsRepository } from './resources/maps.js';
 import type { CreateRiderInput, CreateVehicleInput, DirectoryPage, UpdateRiderInput } from './resources/directory.js';
-import { OperationsRuleError, type AssignmentSummary, type OperationsRepository, type TripSummary, type WorkSessionSummary } from './resources/operations.js';
+import {
+  OperationsRuleError,
+  type AssignmentSummary,
+  type ExpenseCategory,
+  type ExpenseSummary,
+  type LocationUpdateInput,
+  type LocationUpdateSummary,
+  type OperationsRepository,
+  type OperationsSummary,
+  type TripSummary,
+  type WorkSessionSummary,
+} from './resources/operations.js';
 import type { ProvisionSaccoInput, SaccoSummary } from './resources/saccos.js';
 import { AfricaTalkingSmsSender } from './sms/africas-talking.js';
 import { BrevoEmailSender } from './email/brevo.js';
@@ -664,6 +675,170 @@ const app = createApp({
       });
       return records.map(mapTripSummary);
     },
+    async listSaccoTrips(saccoId, limit) {
+      const records = await prisma.trip.findMany({
+        where: { saccoId },
+        orderBy: [{ startedAt: 'desc' }, { id: 'desc' }],
+        take: limit,
+        include: {
+          rider: { select: { id: true, fullName: true } },
+          vehicle: { select: { id: true, registrationNumber: true, type: true } },
+        },
+      });
+      return records.map((record) => ({
+        ...mapTripSummary(record),
+        rider: record.rider,
+      }));
+    },
+    async listExpenses(saccoId, riderId, limit) {
+      const records = await prisma.expense.findMany({
+        where: { saccoId, ...(riderId ? { riderId } : {}) },
+        orderBy: [{ recordedAt: 'desc' }, { id: 'desc' }],
+        take: limit,
+        include: {
+          rider: { select: { id: true, fullName: true } },
+          workSession: { select: { vehicle: { select: { registrationNumber: true } } } },
+        },
+      });
+      return records.map((record) => mapExpenseSummary(record));
+    },
+    async createExpense(input) {
+      return prisma.$transaction(async (transaction) => {
+        await transaction.$queryRaw`SELECT pg_advisory_xact_lock(hashtext(${`rider:${input.saccoId}:${input.riderId}`})::bigint)::text`;
+        const workSession = await transaction.workSession.findFirst({
+          where: { saccoId: input.saccoId, riderId: input.riderId, status: 'ACTIVE' },
+          select: { id: true },
+        });
+        if (!workSession) {
+          throw new OperationsRuleError('Start a work session before recording an expense.', 'CONFLICT');
+        }
+
+        const expense = await transaction.expense.create({
+          data: {
+            saccoId: input.saccoId,
+            riderId: input.riderId,
+            workSessionId: workSession.id,
+            category: input.category,
+            amount: input.amount,
+            description: input.description,
+          },
+          include: {
+            rider: { select: { id: true, fullName: true } },
+            workSession: { select: { vehicle: { select: { registrationNumber: true } } } },
+          },
+        });
+        await transaction.auditLog.create({
+          data: {
+            saccoId: input.saccoId,
+            actorUserId: input.riderId,
+            action: 'expense.recorded',
+            entityType: 'Expense',
+            entityId: expense.id,
+            metadata: { category: input.category, amount: input.amount },
+          },
+        });
+        return mapExpenseSummary(expense);
+      });
+    },
+    async listLocationUpdates(saccoId, limit, cursor) {
+      const retentionCutoff = new Date(Date.now() - 90 * 24 * 60 * 60 * 1000);
+      const records = await prisma.locationUpdate.findMany({
+        where: { saccoId, recordedAt: { gte: retentionCutoff } },
+        orderBy: [{ recordedAt: 'desc' }, { id: 'desc' }],
+        take: limit + 1,
+        ...(cursor ? { cursor: { id: cursor }, skip: 1 } : {}),
+        include: {
+          rider: { select: { id: true, fullName: true } },
+          vehicle: { select: { id: true, registrationNumber: true, type: true } },
+        },
+      });
+      const hasMore = records.length > limit;
+      const data = records.slice(0, limit);
+      return {
+        data: data.map(mapLocationUpdateSummary),
+        nextCursor: hasMore ? data[data.length - 1]?.id ?? null : null,
+      };
+    },
+    async getOperationsSummary(saccoId): Promise<OperationsSummary> {
+      const [tripAggregate, expenseAggregate, activeShifts] = await Promise.all([
+        prisma.trip.aggregate({
+          where: { saccoId, status: 'COMPLETED' },
+          _sum: { fareAmount: true },
+          _count: { _all: true },
+        }),
+        prisma.expense.aggregate({
+          where: { saccoId },
+          _sum: { amount: true },
+          _count: { _all: true },
+        }),
+        prisma.workSession.count({ where: { saccoId, status: 'ACTIVE' } }),
+      ]);
+      const grossFaresCents = decimalToCents(tripAggregate._sum.fareAmount?.toFixed(2) ?? '0.00');
+      const expenseTotalCents = decimalToCents(expenseAggregate._sum.amount?.toFixed(2) ?? '0.00');
+      return {
+        completedTrips: tripAggregate._count._all,
+        grossFares: centsToDecimal(grossFaresCents),
+        expenses: expenseAggregate._count._all,
+        expenseTotal: centsToDecimal(expenseTotalCents),
+        netAfterExpenses: centsToDecimal(grossFaresCents - expenseTotalCents),
+        activeShifts,
+      };
+    },
+    async createLocationUpdates(saccoId, riderId, updates: LocationUpdateInput[]) {
+      return prisma.$transaction(async (transaction) => {
+        await transaction.$queryRaw`SELECT pg_advisory_xact_lock(hashtext(${`rider:${saccoId}:${riderId}`})::bigint)::text`;
+        const workSession = await transaction.workSession.findFirst({
+          where: { saccoId, riderId, status: 'ACTIVE' },
+          select: { id: true, vehicleId: true, startedAt: true },
+        });
+        if (!workSession) {
+          throw new OperationsRuleError('Location can only be recorded during an active work session.', 'CONFLICT');
+        }
+
+        const now = Date.now();
+        const earliestAllowedTime = now - 90 * 24 * 60 * 60 * 1000;
+        const latestAllowedTime = now + 5 * 60 * 1000;
+        if (updates.some((update) =>
+          update.recordedAt < workSession.startedAt
+          || update.recordedAt.getTime() < earliestAllowedTime
+          || update.recordedAt.getTime() > latestAllowedTime
+        )) {
+          throw new OperationsRuleError('Location updates must be recent and recorded during the active work session.', 'CONFLICT');
+        }
+
+        const hasPreviousLocation = await transaction.locationUpdate.findFirst({
+          where: { workSessionId: workSession.id },
+          select: { id: true },
+        });
+        const inserted = await transaction.locationUpdate.createMany({
+          data: updates.map((update) => ({
+            saccoId,
+            riderId,
+            vehicleId: workSession.vehicleId,
+            workSessionId: workSession.id,
+            latitude: update.latitude,
+            longitude: update.longitude,
+            accuracyMeters: update.accuracyMeters,
+            recordedAt: update.recordedAt,
+            idempotencyKey: update.idempotencyKey,
+            source: 'ANDROID_GPS',
+          })),
+          skipDuplicates: true,
+        });
+        if (inserted.count > 0 && !hasPreviousLocation) {
+          await transaction.auditLog.create({
+            data: {
+              saccoId,
+              actorUserId: riderId,
+              action: 'location.tracking.started',
+              entityType: 'WorkSession',
+              entityId: workSession.id,
+            },
+          });
+        }
+        return { created: inserted.count };
+      });
+    },
     async startTrip(saccoId, riderId, idempotencyKey) {
       return prisma.$transaction(async (transaction) => {
         await transaction.$queryRaw`SELECT pg_advisory_xact_lock(hashtext(${`rider:${saccoId}:${riderId}`})::bigint)::text`;
@@ -843,6 +1018,81 @@ function mapTripSummary(record: {
   };
 }
 
+function mapExpenseSummary(record: {
+  id: string;
+  category: ExpenseCategory;
+  amount: { toFixed(decimalPlaces?: number): string };
+  description: string | null;
+  recordedAt: Date;
+  rider: ExpenseSummary['rider'];
+  workSession: { vehicle: { registrationNumber: string } } | null;
+}): ExpenseSummary {
+  return {
+    id: record.id,
+    category: record.category,
+    amount: record.amount.toFixed(2),
+    description: record.description,
+    recordedAt: record.recordedAt,
+    rider: record.rider,
+    vehicleRegistrationNumber: record.workSession?.vehicle.registrationNumber ?? null,
+  };
+}
+
+function mapLocationUpdateSummary(record: {
+  id: string;
+  workSessionId: string | null;
+  latitude: { toNumber(): number };
+  longitude: { toNumber(): number };
+  accuracyMeters: { toNumber(): number } | null;
+  recordedAt: Date;
+  rider: LocationUpdateSummary['rider'];
+  vehicle: LocationUpdateSummary['vehicle'];
+}): LocationUpdateSummary {
+  return {
+    id: record.id,
+    workSessionId: record.workSessionId,
+    latitude: record.latitude.toNumber(),
+    longitude: record.longitude.toNumber(),
+    accuracyMeters: record.accuracyMeters?.toNumber() ?? null,
+    recordedAt: record.recordedAt,
+    rider: record.rider,
+    vehicle: record.vehicle,
+  };
+}
+
+function decimalToCents(amount: string): bigint {
+  const [wholePart, fraction = ''] = amount.split('.');
+  const whole = wholePart ?? '0';
+  return BigInt(whole) * 100n + BigInt(fraction.padEnd(2, '0'));
+}
+
+function centsToDecimal(cents: bigint): string {
+  const sign = cents < 0n ? '-' : '';
+  const absolute = cents < 0n ? -cents : cents;
+  return `${sign}${absolute / 100n}.${(absolute % 100n).toString().padStart(2, '0')}`;
+}
+
+async function purgeExpiredLocationUpdates() {
+  try {
+    const result = await prisma.locationUpdate.deleteMany({
+      where: { recordedAt: { lt: new Date(Date.now() - 90 * 24 * 60 * 60 * 1000) } },
+    });
+    if (result.count > 0) {
+      console.info(JSON.stringify({
+        level: 'info',
+        message: 'Expired rider location history deleted',
+        count: result.count,
+      }));
+    }
+  } catch (error) {
+    console.error(JSON.stringify({
+      level: 'error',
+      message: 'Could not purge expired rider location history',
+      error: error instanceof Error ? error.message : String(error),
+    }));
+  }
+}
+
 const server = app.listen(env.PORT, () => {
   console.info(JSON.stringify({
     level: 'info',
@@ -851,9 +1101,13 @@ const server = app.listen(env.PORT, () => {
     environment: env.APP_ENV,
   }));
 });
+void purgeExpiredLocationUpdates();
+const locationRetentionInterval = setInterval(() => void purgeExpiredLocationUpdates(), 60 * 60 * 1000);
+locationRetentionInterval.unref();
 
 async function shutdown(signal: string) {
   console.info(JSON.stringify({ level: 'info', message: 'Shutting down API', signal }));
+  clearInterval(locationRetentionInterval);
   server.close(async (error) => {
     if (error) {
       console.error(JSON.stringify({ level: 'error', message: 'HTTP server shutdown failed', error: error.message }));

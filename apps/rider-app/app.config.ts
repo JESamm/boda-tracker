@@ -4,7 +4,13 @@ export default ({ config }: ConfigContext): ExpoConfig => {
   const plugins = [...(config.plugins ?? [])];
   plugins.push([
     'expo-location',
-    { locationWhenInUsePermission: 'Allow Boda-Tracker to show your location and plan a route.' },
+    {
+      locationWhenInUsePermission: 'Boda-Tracker uses your location while you work.',
+      locationAlwaysAndWhenInUsePermission: 'Boda-Tracker records your route only during an active work shift.',
+      isIosBackgroundLocationEnabled: true,
+      isAndroidBackgroundLocationEnabled: true,
+      isAndroidForegroundServiceEnabled: true,
+    },
   ]);
   plugins.push('@maplibre/maplibre-react-native');
 

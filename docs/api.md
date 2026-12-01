@@ -46,6 +46,13 @@
 | GET | `/api/v1/trips?limit=50` | Rider | List the authenticated rider's recent trips (limit 1–100) |
 | POST | `/api/v1/trips/start` | Rider | Start a trip in the active work session; requires an `Idempotency-Key` header |
 | POST | `/api/v1/trips/:tripId/complete` | Rider | Complete the rider's in-progress trip and record a fare from 0 to 9,999,999,999.99 KES |
+| GET | `/api/v1/sacco/trips?limit=100` | SACCO admin | List recent trips for the authenticated SACCO only |
+| GET | `/api/v1/sacco/operations-summary` | SACCO admin | Return SACCO-wide completed trip count, gross fares, expense total, net after expenses, and active shift count |
+| GET | `/api/v1/expenses?limit=50` | Rider | List the authenticated rider's recent expenses |
+| POST | `/api/v1/expenses` | Rider | Record a positive KES expense (fuel, parking, maintenance, other) during an active work session |
+| GET | `/api/v1/sacco/expenses?limit=100` | SACCO admin | List recent expenses for the authenticated SACCO only |
+| POST | `/api/v1/location-updates` | Rider | Upload up to 50 idempotent GPS points captured during the rider's active work session |
+| GET | `/api/v1/sacco/location-updates?limit=100&cursor=...` | SACCO admin | Read cursor-paginated location points from the authenticated SACCO, limited to 90 days |
 | GET | `/api/v1/maps/tiles/:z/:x/:y` | No | Proxy and cache an OpenStreetMap raster tile; tile coordinates are validated |
 | GET | `/api/v1/maps/places?input=...` | Rider | Search place names and coordinates through the public Photon demo |
 | POST | `/api/v1/maps/routes` | Rider | Return up to three OSRM driving-profile route previews ordered by distance |
@@ -62,7 +69,7 @@ Access-token lifetime is 15 minutes; refresh tokens expire after 30 days and are
 
 Trip starts use an idempotency key and an advisory lock so a retried request returns its original trip instead of creating a duplicate. Fare completion accepts up to two decimal places; repeating completion with the same fare returns the completed trip, while a different fare is rejected. An in-progress trip must be completed before its work session can end. Rider and SACCO scope is derived from the authenticated account; caller-supplied tenant IDs are rejected.
 
-Expenses, location ingestion/history, reports, forgotten-password recovery, and audit-log querying require further implementation. Rider activation and authenticated password changes are implemented; forgotten-password recovery is not.
+The dashboard derives operational net as completed rider-entered fares minus rider-reported expenses; this is not settlement or audited accounting. The rider app requests Android background location access and only starts GPS collection after a work session is active. Location updates are accepted only while the matching rider has an active work session; the API serves the most recent 90 days and periodically deletes older points. Trip and expense list endpoints currently return at most 100 recent records; summary totals cover all SACCO records. Forgotten-password recovery, operational exports, and audit-log querying require further implementation.
 
 Maps use public OpenStreetMap tiles, Photon place search, and the OSRM demo router. Their best-effort availability and usage limits make them suitable only for prototyping; no API keys are required. The native map renderer is MapLibre. The tile proxy uses an identifying User-Agent, returns upstream cache headers, and displays OpenStreetMap attribution. Search strings are sent to Photon and route coordinates to OSRM through the API. OSRM uses a car-driving profile, not motorcycle routing; route previews may be incomplete or unsafe and must not be relied on for real rides. Keep map endpoints rate-limited and use a contracted, appropriately licensed service before production.
 

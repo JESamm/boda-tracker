@@ -48,6 +48,21 @@ const operationsRepository: OperationsRepository = {
   async startWorkSession() { throw new Error('Not used by health endpoint tests.'); },
   async endWorkSession() { return null; },
   async listTrips() { return []; },
+  async listSaccoTrips() { return []; },
+  async listExpenses() { return []; },
+  async createExpense() { throw new Error('Not used by health endpoint tests.'); },
+  async listLocationUpdates() { return { data: [], nextCursor: null }; },
+  async getOperationsSummary() {
+    return {
+      completedTrips: 0,
+      grossFares: '0.00',
+      expenses: 0,
+      expenseTotal: '0.00',
+      netAfterExpenses: '0.00',
+      activeShifts: 0,
+    };
+  },
+  async createLocationUpdates() { return { created: 0 }; },
   async startTrip() { throw new Error('Not used by health endpoint tests.'); },
   async completeTrip() { return null; },
 };

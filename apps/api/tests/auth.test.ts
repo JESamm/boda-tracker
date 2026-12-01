@@ -5,7 +5,7 @@ import { hashPassword, type AuthAccount, type AuthRepository, type RefreshSessio
 import type { SmsSender } from '../src/sms/africas-talking.js';
 import type { CreateRiderInput, CreateVehicleInput, DirectoryRepository, RiderSummary, VehicleSummary } from '../src/resources/directory.js';
 import { MapsServiceError, type MapsRepository } from '../src/resources/maps.js';
-import { OperationsRuleError, type AssignmentSummary, type OperationsRepository, type RiderWorkspaceSummary, type TripSummary, type WorkSessionSummary } from '../src/resources/operations.js';
+import { OperationsRuleError, type AssignmentSummary, type ExpenseSummary, type OperationsRepository, type RiderWorkspaceSummary, type TripSummary, type WorkSessionSummary } from '../src/resources/operations.js';
 import type { ProvisionSaccoInput, SaccoRepository, SaccoSummary } from '../src/resources/saccos.js';
 
 const accessTokenSecret = 'auth-test-secret-that-is-long-enough-to-sign-access-tokens';
@@ -167,6 +167,21 @@ function createTestApi(
     async startWorkSession() { throw new Error('Operations are not used in this test.'); },
     async endWorkSession() { return null; },
     async listTrips() { return []; },
+    async listSaccoTrips() { return []; },
+    async listExpenses() { return []; },
+    async createExpense() { throw new Error('Operations are not used in this test.'); },
+    async listLocationUpdates() { return { data: [], nextCursor: null }; },
+    async getOperationsSummary() {
+      return {
+        completedTrips: 0,
+        grossFares: '0.00',
+        expenses: 0,
+        expenseTotal: '0.00',
+        netAfterExpenses: '0.00',
+        activeShifts: 0,
+      };
+    },
+    async createLocationUpdates() { return { created: 0 }; },
     async startTrip() { throw new Error('Operations are not used in this test.'); },
     async completeTrip() { return null; },
   };
@@ -1169,6 +1184,31 @@ describe('SACCO assignments and rider work sessions', () => {
       async startWorkSession() { return session; },
       async endWorkSession() { return null; },
       async listTrips() { return []; },
+      async listSaccoTrips(saccoId, limit) {
+        expect({ saccoId, limit }).toEqual({ saccoId: 'sacco-1', limit: 100 });
+        return [];
+      },
+      async listExpenses(saccoId, riderId, limit) {
+        expect({ saccoId, riderId, limit }).toEqual({ saccoId: 'sacco-1', riderId: null, limit: 100 });
+        return [];
+      },
+      async createExpense() { throw new Error('Expenses are not used in this test.'); },
+      async listLocationUpdates(saccoId, limit, cursor) {
+        expect({ saccoId, limit, cursor }).toEqual({ saccoId: 'sacco-1', limit: 100, cursor: null });
+        return { data: [], nextCursor: null };
+      },
+      async getOperationsSummary(saccoId) {
+        expect(saccoId).toBe('sacco-1');
+        return {
+          completedTrips: 0,
+          grossFares: '0.00',
+          expenses: 0,
+          expenseTotal: '0.00',
+          netAfterExpenses: '0.00',
+          activeShifts: 0,
+        };
+      },
+      async createLocationUpdates() { return { created: 0 }; },
       async startTrip() { throw new Error('Trips are not used in this test.'); },
       async completeTrip() { return null; },
     };
@@ -1201,6 +1241,15 @@ describe('SACCO assignments and rider work sessions', () => {
     expect(listed.status).toBe(200);
     expect(listed.body.data[0].vehicle.registrationNumber).toBe('KCA 123A');
 
+    const trips = await request(app).get('/api/v1/sacco/trips').set(authorization);
+    const expenses = await request(app).get('/api/v1/sacco/expenses').set(authorization);
+    const locations = await request(app).get('/api/v1/sacco/location-updates').set(authorization);
+    const summary = await request(app).get('/api/v1/sacco/operations-summary').set(authorization);
+    expect(trips.status).toBe(200);
+    expect(expenses.status).toBe(200);
+    expect(locations.status).toBe(200);
+    expect(summary.body.data.netAfterExpenses).toBe('0.00');
+
     const ended = await request(app)
       .post('/api/v1/assignments/assignment-1/end')
       .set(authorization);
@@ -1230,6 +1279,21 @@ describe('SACCO assignments and rider work sessions', () => {
         return { ...session, status: 'COMPLETED', endedAt: new Date('2026-11-05T13:00:00.000Z') };
       },
       async listTrips() { return []; },
+      async listSaccoTrips() { return []; },
+      async listExpenses() { return []; },
+      async createExpense() { throw new Error('Expenses are not used in this test.'); },
+      async listLocationUpdates() { return { data: [], nextCursor: null }; },
+      async getOperationsSummary() {
+        return {
+          completedTrips: 0,
+          grossFares: '0.00',
+          expenses: 0,
+          expenseTotal: '0.00',
+          netAfterExpenses: '0.00',
+          activeShifts: 0,
+        };
+      },
+      async createLocationUpdates() { return { created: 0 }; },
       async startTrip() { throw new Error('Trips are not used in this test.'); },
       async completeTrip() { return null; },
     };
@@ -1269,6 +1333,101 @@ describe('SACCO assignments and rider work sessions', () => {
     expect(response.status).toBe(403);
   });
 
+  it('records shift expenses and GPS updates for the authenticated rider only', async () => {
+    const expense: ExpenseSummary = {
+      id: 'expense-1',
+      category: 'FUEL',
+      amount: '12.50',
+      description: 'Fuel top-up',
+      recordedAt: new Date('2026-11-05T05:30:00.000Z'),
+      rider: { id: 'user-1', fullName: 'Test SACCO Admin' },
+      vehicleRegistrationNumber: 'KCA 123A',
+    };
+    let expenseInput: Parameters<OperationsRepository['createExpense']>[0] | undefined;
+    let locationInput: Parameters<OperationsRepository['createLocationUpdates']>[2] | undefined;
+    const operationsRepository: OperationsRepository = {
+      async listAssignments() { return []; },
+      async createAssignment() { return assignment; },
+      async endAssignment() { return null; },
+      async getRiderWorkspace() { return { assignment, workSession: session }; },
+      async startWorkSession() { return session; },
+      async endWorkSession() { return null; },
+      async listTrips() { return []; },
+      async listSaccoTrips() { return []; },
+      async listExpenses(saccoId, riderId, limit) {
+        expect({ saccoId, riderId, limit }).toEqual({ saccoId: 'sacco-1', riderId: 'user-1', limit: 20 });
+        return [expense];
+      },
+      async createExpense(input) {
+        expenseInput = input;
+        return expense;
+      },
+      async listLocationUpdates() { return { data: [], nextCursor: null }; },
+      async getOperationsSummary() {
+        return {
+          completedTrips: 0,
+          grossFares: '0.00',
+          expenses: 0,
+          expenseTotal: '0.00',
+          netAfterExpenses: '0.00',
+          activeShifts: 0,
+        };
+      },
+      async createLocationUpdates(saccoId, riderId, updates) {
+        expect({ saccoId, riderId }).toEqual({ saccoId: 'sacco-1', riderId: 'user-1' });
+        locationInput = updates;
+        return { created: updates.length };
+      },
+      async startTrip() { throw new Error('Trips are not used in this test.'); },
+      async completeTrip() { return null; },
+    };
+    const { app, getLastOtpCode } = createTestApi('RIDER', undefined, undefined, operationsRepository);
+    const login = await signInAsRider(app, getLastOtpCode);
+    const authorization = { Authorization: `Bearer ${login.body.accessToken}` };
+
+    const invalidExpense = await request(app)
+      .post('/api/v1/expenses')
+      .set(authorization)
+      .send({ category: 'FUEL', amount: '0' });
+    expect(invalidExpense.status).toBe(400);
+
+    const recordedExpense = await request(app)
+      .post('/api/v1/expenses')
+      .set(authorization)
+      .send({ category: 'FUEL', amount: '12.5', description: 'Fuel top-up' });
+    expect(recordedExpense.status).toBe(201);
+    expect(expenseInput).toEqual({
+      saccoId: 'sacco-1',
+      riderId: 'user-1',
+      category: 'FUEL',
+      amount: '12.50',
+      description: 'Fuel top-up',
+    });
+
+    const history = await request(app).get('/api/v1/expenses?limit=20').set(authorization);
+    expect(history.status).toBe(200);
+    expect(history.body.data[0].amount).toBe('12.50');
+
+    const locationUpdate = {
+      latitude: -1.2864,
+      longitude: 36.8172,
+      accuracyMeters: 8.5,
+      recordedAt: new Date().toISOString(),
+      idempotencyKey: 'location-1700000000000',
+    };
+    const recordedLocation = await request(app)
+      .post('/api/v1/location-updates')
+      .set(authorization)
+      .send({ updates: [locationUpdate] });
+    expect(recordedLocation.status).toBe(201);
+    expect(recordedLocation.body.data.created).toBe(1);
+    expect(locationInput).toHaveLength(1);
+    expect(locationInput?.[0]?.latitude).toBe(-1.2864);
+
+    const forbiddenAdminView = await request(app).get('/api/v1/sacco/trips').set(authorization);
+    expect(forbiddenAdminView.status).toBe(403);
+  });
+
   it('records trips and fares only for the authenticated rider with idempotent starts', async () => {
     const trip: TripSummary = {
       id: 'trip-1',
@@ -1293,6 +1452,21 @@ describe('SACCO assignments and rider work sessions', () => {
         expect({ saccoId, riderId, limit }).toEqual({ saccoId: 'sacco-1', riderId: 'user-1', limit: 20 });
         return [trip];
       },
+      async listSaccoTrips() { return []; },
+      async listExpenses() { return []; },
+      async createExpense() { throw new Error('Expenses are not used in this test.'); },
+      async listLocationUpdates() { return { data: [], nextCursor: null }; },
+      async getOperationsSummary() {
+        return {
+          completedTrips: 0,
+          grossFares: '0.00',
+          expenses: 0,
+          expenseTotal: '0.00',
+          netAfterExpenses: '0.00',
+          activeShifts: 0,
+        };
+      },
+      async createLocationUpdates() { return { created: 0 }; },
       async startTrip(saccoId, riderId, idempotencyKey) {
         startInput = { saccoId, riderId, idempotencyKey };
         return trip;

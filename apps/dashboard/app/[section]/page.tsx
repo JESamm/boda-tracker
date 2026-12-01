@@ -3,6 +3,7 @@ import { notFound } from 'next/navigation';
 import { DashboardShell } from '../components/dashboard-shell';
 import { AccountEmailSettings } from '../components/account-email-settings';
 import { requireDashboardSession } from '../lib/require-session';
+import { OperationsManagement } from '../operations-management';
 
 const sections = {
   riders: {
@@ -40,12 +41,12 @@ const sections = {
   },
   trips: {
     title: 'Trips',
-    description: 'Daily trips and rider work sessions.',
+    description: 'Rider-entered fares and completed trip history.',
     eyebrow: 'OPERATIONS',
     icon: 'T',
-    emptyTitle: 'No trip records to display',
-    emptyDescription: 'Trip history will populate from real rider activity after secure sign-in and API workflows are available.',
-    checklist: ['Session-linked trip history', 'Rider-reported trip details', 'Daily activity summaries'],
+    emptyTitle: 'No trip records yet',
+    emptyDescription: 'Trips appear here after riders start and complete them in the app.',
+    checklist: ['Trip history by rider and vehicle', 'Fare amounts reported by riders', 'SACCO-wide gross fare totals'],
     href: '/expenses',
     next: 'View expenses',
   },
@@ -55,7 +56,7 @@ const sections = {
     eyebrow: 'OPERATIONS',
     icon: 'E',
     emptyTitle: 'No expense records to display',
-    emptyDescription: 'Expense entries will appear here once authenticated riders can report operating costs.',
+    emptyDescription: 'Rider-submitted operating expenses appear here.',
     checklist: ['Rider-reported amounts', 'Expense categories and notes', 'Session-linked expense history'],
     href: '/trips',
     next: 'View trips',
@@ -66,7 +67,7 @@ const sections = {
     eyebrow: 'INSIGHTS',
     icon: 'R',
     emptyTitle: 'Reports need connected operational data',
-    emptyDescription: 'Summaries and exports will be available after real rider, trip, and expense records are connected.',
+    emptyDescription: 'Live fare and expense totals are calculated from recorded rider activity.',
     checklist: ['Daily operations summaries', 'Reported fare and expense totals', 'Date-filtered records'],
     href: '/trips',
     next: 'View trips',
@@ -82,9 +83,25 @@ const sections = {
     href: '/',
     next: 'Back to overview',
   },
+  locations: {
+    title: 'Location history',
+    description: 'Recent rider GPS points recorded during active shifts.',
+    eyebrow: 'OPERATIONS',
+    icon: 'L',
+    emptyTitle: 'No location history yet',
+    emptyDescription: 'Location history appears after a rider enables tracking and starts a shift.',
+    checklist: ['Shift-only location recording', 'Rider and vehicle attribution', '90-day history retention'],
+    href: '/trips',
+    next: 'View trips',
+  },
 } as const;
 
 type SectionKey = keyof typeof sections;
+type OperationsSectionKey = 'trips' | 'expenses' | 'reports' | 'locations';
+
+function isOperationsSection(section: SectionKey): section is OperationsSectionKey {
+  return section === 'trips' || section === 'expenses' || section === 'reports' || section === 'locations';
+}
 
 export default async function SectionPage({
   params,
@@ -95,7 +112,8 @@ export default async function SectionPage({
   if (!Object.hasOwn(sections, section)) notFound();
   await requireDashboardSession();
 
-  const page = sections[section as SectionKey];
+  const sectionKey = section as SectionKey;
+  const page = sections[sectionKey];
 
   return (
     <DashboardShell activeSection={section}>
@@ -105,10 +123,14 @@ export default async function SectionPage({
           <h1>{page.title}</h1>
           <p className="page-description">{page.description}</p>
         </div>
-        <span className="preview-badge"><span /> Preview workspace</span>
+        {!isOperationsSection(sectionKey) && sectionKey !== 'settings' && (
+          <span className="preview-badge"><span /> Preview workspace</span>
+        )}
       </section>
 
-      {section === 'settings' ? <AccountEmailSettings /> : <>
+      {sectionKey === 'settings' ? <AccountEmailSettings />
+        : isOperationsSection(sectionKey) ? <OperationsManagement section={sectionKey} />
+          : <>
       <section className="directory-status">
         <span className="directory-icon">{page.icon}</span>
         <div><strong>Live SACCO data is not connected</strong><span>This page is a preview of the administration workspace. No sample records are shown.</span></div>
@@ -138,7 +160,7 @@ export default async function SectionPage({
           <Link className="text-link info-link" href={page.href}>{page.next} <span aria-hidden="true">→</span></Link>
         </aside>
       </section>
-      </>}
+          </>}
     </DashboardShell>
   );
 }

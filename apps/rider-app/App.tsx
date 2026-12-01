@@ -2,6 +2,7 @@ import { StatusBar } from 'expo-status-bar';
 import * as SecureStore from 'expo-secure-store';
 import * as Location from 'expo-location';
 import { useEffect, useMemo, useRef, useState } from 'react';
+import { resumeShiftLocationTracking, startShiftLocationTracking, stopShiftLocationTracking } from './location-tracking';
 import {
   ActivityIndicator,
   KeyboardAvoidingView,
@@ -108,6 +109,16 @@ type RiderTrip = {
   vehicle: WorkdayAssignment['vehicle'];
 };
 
+type ExpenseCategory = 'FUEL' | 'PARKING' | 'MAINTENANCE' | 'OTHER';
+
+type RiderExpense = {
+  id: string;
+  category: ExpenseCategory;
+  amount: string;
+  description: string | null;
+  recordedAt: string;
+};
+
 type MapCoordinate = {
   latitude: number;
   longitude: number;
@@ -164,7 +175,16 @@ export default function App() {
   const [isTripsLoading, setIsTripsLoading] = useState(true);
   const [isTripSubmitting, setIsTripSubmitting] = useState(false);
   const [fareAmount, setFareAmount] = useState('');
+  const [expenses, setExpenses] = useState<RiderExpense[]>([]);
+  const [isExpensesLoading, setIsExpensesLoading] = useState(true);
+  const [isExpenseSubmitting, setIsExpenseSubmitting] = useState(false);
+  const [expenseAmount, setExpenseAmount] = useState('');
+  const [expenseCategory, setExpenseCategory] = useState<ExpenseCategory>('FUEL');
+  const [expenseDescription, setExpenseDescription] = useState('');
+  const [isLocationTracking, setIsLocationTracking] = useState(false);
+  const [isLocationTrackingStarting, setIsLocationTrackingStarting] = useState(false);
   const [pendingTripKey, setPendingTripKey] = useState<string | null>(null);
+  const initializedTrackingSessionRef = useRef<string | null>(null);
   const [todayLabel] = useState(() => new Intl.DateTimeFormat('en-KE', {
     weekday: 'long',
     day: 'numeric',
@@ -203,6 +223,47 @@ export default function App() {
 
     return () => { mounted = false; };
   }, [session]);
+
+  useEffect(() => {
+    let mounted = true;
+    if (!session) return () => { mounted = false; };
+    void fetchRiderExpenses(session.accessToken)
+      .then((loadedExpenses) => {
+        if (mounted) setExpenses(loadedExpenses);
+      })
+      .catch((cause: unknown) => {
+        if (mounted) {
+          setError(cause instanceof Error
+            ? cause.message
+            : 'Could not load your expense history. Check your connection and try again.');
+        }
+      })
+      .finally(() => {
+        if (mounted) setIsExpensesLoading(false);
+      });
+
+    return () => { mounted = false; };
+  }, [session]);
+
+  useEffect(() => {
+    const workSession = riderWorkspace?.workSession;
+    if (isWorkspaceLoading || !session || !workSession) {
+      if (!workSession) {
+        initializedTrackingSessionRef.current = null;
+      }
+      return;
+    }
+    if (initializedTrackingSessionRef.current === workSession.id) return;
+    initializedTrackingSessionRef.current = workSession.id;
+    void resumeShiftLocationTracking(workSession.id)
+      .then(setIsLocationTracking)
+      .catch((cause: unknown) => {
+        setIsLocationTracking(false);
+        setError(cause instanceof Error
+          ? cause.message
+          : 'Could not resume shift location tracking. Check your location settings.');
+      });
+  }, [isWorkspaceLoading, riderWorkspace?.workSession, session]);
 
   useEffect(() => {
     let mounted = true;
@@ -498,6 +559,10 @@ export default function App() {
 
   async function signOut() {
     if (!session) return;
+    if (riderWorkspace?.workSession) {
+      setError('End your shift before signing out so shift location tracking can stop.');
+      return;
+    }
     setIsSubmitting(true);
     try {
       const response = await fetch(`${apiBaseUrl}/auth/logout`, {
@@ -515,6 +580,8 @@ export default function App() {
       setIsWorkspaceLoading(false);
       setTrips([]);
       setIsTripsLoading(false);
+      setExpenses([]);
+      setIsExpensesLoading(false);
       setPassword('');
       setError('');
     } catch {
@@ -529,7 +596,13 @@ export default function App() {
     setError('');
     setIsWorkspaceLoading(true);
     try {
-      setRiderWorkspace(await fetchRiderWorkspace(session.accessToken));
+      const workspace = await fetchRiderWorkspace(session.accessToken);
+      setRiderWorkspace(workspace);
+      if (!workspace.workSession) {
+        await stopShiftLocationTracking();
+        setIsLocationTracking(false);
+        initializedTrackingSessionRef.current = null;
+      }
     } catch (cause: unknown) {
       setError(cause instanceof Error
         ? cause.message
@@ -560,6 +633,28 @@ export default function App() {
         setError(result.error?.message ?? 'Could not update your work session. Try again.');
         return;
       }
+      if (action === 'start') {
+        initializedTrackingSessionRef.current = result.data.id;
+        try {
+          await startShiftLocationTracking(result.data.id);
+          setIsLocationTracking(true);
+          setError('');
+        } catch (cause: unknown) {
+          setIsLocationTracking(false);
+          setError(cause instanceof Error
+            ? `Shift started, but location tracking is not active: ${cause.message}`
+            : 'Shift started, but location tracking could not start. Check your location settings.');
+        }
+      } else {
+        try {
+          await stopShiftLocationTracking();
+          setError('');
+        } catch {
+          setError('Shift ended, but location tracking could not be stopped. Restart the app and check location settings.');
+        }
+        setIsLocationTracking(false);
+        initializedTrackingSessionRef.current = null;
+      }
       setRiderWorkspace((current) => current
         ? { ...current, workSession: action === 'start' ? result.data ?? null : null }
         : current);
@@ -567,6 +662,24 @@ export default function App() {
       setError('Could not reach the workday service. Check your connection and try again.');
     } finally {
       setIsWorkSessionSubmitting(false);
+    }
+  }
+
+  async function enableShiftLocationTracking() {
+    const workSession = riderWorkspace?.workSession;
+    if (!workSession) return;
+    setIsLocationTrackingStarting(true);
+    setError('');
+    try {
+      await startShiftLocationTracking(workSession.id);
+      setIsLocationTracking(true);
+    } catch (cause: unknown) {
+      setIsLocationTracking(false);
+      setError(cause instanceof Error
+        ? cause.message
+        : 'Could not start location tracking. Check your location settings.');
+    } finally {
+      setIsLocationTrackingStarting(false);
     }
   }
 
@@ -629,6 +742,38 @@ export default function App() {
     }
   }
 
+  async function createExpense() {
+    if (!session || !expenseAmount.trim() || !riderWorkspace?.workSession) return;
+    setIsExpenseSubmitting(true);
+    setError('');
+    try {
+      const response = await fetch(`${apiBaseUrl}/expenses`, {
+        method: 'POST',
+        headers: {
+          authorization: `Bearer ${session.accessToken}`,
+          'content-type': 'application/json',
+        },
+        body: JSON.stringify({
+          category: expenseCategory,
+          amount: expenseAmount.trim(),
+          description: expenseDescription.trim() || null,
+        }),
+      });
+      const result = await response.json() as { data?: RiderExpense; error?: { message?: string } };
+      if (!response.ok || !result.data) {
+        setError(result.error?.message ?? 'Could not save this expense. Check the amount and try again.');
+        return;
+      }
+      setExpenses((current) => [result.data!, ...current]);
+      setExpenseAmount('');
+      setExpenseDescription('');
+    } catch {
+      setError('Could not reach the expense service. Check your connection and try again.');
+    } finally {
+      setIsExpenseSubmitting(false);
+    }
+  }
+
   if (isRestoring) {
     return (
       <SafeAreaView style={styles.loadingScreen}>
@@ -686,8 +831,11 @@ export default function App() {
             dateLabel={todayLabel}
             error={error}
             isLoading={isWorkspaceLoading}
+            isLocationTracking={isLocationTracking}
+            isLocationTrackingStarting={isLocationTrackingStarting}
             isSubmitting={isWorkSessionSubmitting}
             onEndShift={() => void changeWorkSession('end')}
+            onEnableLocationTracking={() => void enableShiftLocationTracking()}
             onRefreshWorkspace={() => void refreshRiderWorkspace()}
             onStartShift={() => void changeWorkSession('start')}
             session={session}
@@ -697,13 +845,24 @@ export default function App() {
         )}
         {activeTab === 'Trips' && (
           <TripsScreen
+            error={error}
+            expenseAmount={expenseAmount}
+            expenseCategory={expenseCategory}
+            expenseDescription={expenseDescription}
+            expenses={expenses}
+            isExpenseSubmitting={isExpenseSubmitting}
+            isExpensesLoading={isExpensesLoading}
             fareAmount={fareAmount}
             isLoading={isTripsLoading}
             isShiftActive={Boolean(riderWorkspace?.workSession)}
             isSubmitting={isTripSubmitting}
             onCompleteTrip={(tripId) => void completeTrip(tripId)}
+            onCreateExpense={() => void createExpense()}
             onStartTrip={() => void startTrip()}
             setFareAmount={setFareAmount}
+            setExpenseAmount={setExpenseAmount}
+            setExpenseCategory={setExpenseCategory}
+            setExpenseDescription={setExpenseDescription}
             trips={trips}
           />
         )}
@@ -1119,9 +1278,12 @@ function MapIllustration() {
 function TodayScreen({
   dateLabel,
   error,
+  isLocationTracking,
+  isLocationTrackingStarting,
   isLoading,
   isSubmitting,
   onEndShift,
+  onEnableLocationTracking,
   onRefreshWorkspace,
   onStartShift,
   session,
@@ -1130,9 +1292,12 @@ function TodayScreen({
 }: {
   dateLabel: string;
   error: string;
+  isLocationTracking: boolean;
+  isLocationTrackingStarting: boolean;
   isLoading: boolean;
   isSubmitting: boolean;
   onEndShift: () => void;
+  onEnableLocationTracking: () => void;
   onRefreshWorkspace: () => void;
   onStartShift: () => void;
   session: AuthSession;
@@ -1192,6 +1357,23 @@ function TodayScreen({
                 minute: '2-digit',
               })}
             </Text>
+            <Text style={isLocationTracking ? styles.locationTrackingActive : styles.locationTrackingInactive}>
+              {isLocationTracking
+                ? 'Location recording is active for this shift. History is kept for 90 days.'
+                : 'Location history is not active. Enable it to record this shift route.'}
+            </Text>
+            {!isLocationTracking && (
+              <Pressable
+                accessibilityRole="button"
+                disabled={isLocationTrackingStarting}
+                onPress={onEnableLocationTracking}
+                style={({ pressed }) => [styles.refreshAssignmentButton, pressed && styles.buttonPressed]}
+              >
+                {isLocationTrackingStarting
+                  ? <ActivityIndicator color="#9ae2ff" />
+                  : <Text style={styles.refreshAssignmentText}>Enable shift location tracking</Text>}
+              </Pressable>
+            )}
             <Pressable
               accessibilityRole="button"
               disabled={isSubmitting}
@@ -1208,7 +1390,9 @@ function TodayScreen({
             <Text style={styles.workdayVehicle}>
               {workspace.assignment.vehicle.registrationNumber} · {workspace.assignment.vehicle.type}
             </Text>
-            <Text style={styles.workdayDescription}>This vehicle is assigned to you.</Text>
+            <Text style={styles.workdayDescription}>
+              Starting your shift enables route location recording, including in the background. It stops when you end the shift; records are kept for 90 days.
+            </Text>
             <Pressable
               accessibilityRole="button"
               disabled={isSubmitting}
@@ -1283,27 +1467,49 @@ function TodayScreen({
       </View>
 
       <Text style={styles.safeNote}>Your information is only visible to you and your SACCO.</Text>
-      {error ? <Text accessibilityRole="alert" style={styles.todayError}>{error}</Text> : null}
+      {error ? <Text accessibilityRole="alert" style={styles.expenseError}>{error}</Text> : null}
     </View>
   );
 }
 
 function TripsScreen({
+  error,
+  expenseAmount,
+  expenseCategory,
+  expenseDescription,
+  expenses,
+  isExpenseSubmitting,
+  isExpensesLoading,
   fareAmount,
   isLoading,
   isShiftActive,
   isSubmitting,
   onCompleteTrip,
+  onCreateExpense,
   onStartTrip,
+  setExpenseAmount,
+  setExpenseCategory,
+  setExpenseDescription,
   setFareAmount,
   trips,
 }: {
+  error: string;
+  expenseAmount: string;
+  expenseCategory: ExpenseCategory;
+  expenseDescription: string;
+  expenses: RiderExpense[];
+  isExpenseSubmitting: boolean;
+  isExpensesLoading: boolean;
   fareAmount: string;
   isLoading: boolean;
   isShiftActive: boolean;
   isSubmitting: boolean;
   onCompleteTrip: (tripId: string) => void;
+  onCreateExpense: () => void;
   onStartTrip: () => void;
+  setExpenseAmount: (value: string) => void;
+  setExpenseCategory: (value: ExpenseCategory) => void;
+  setExpenseDescription: (value: string) => void;
   setFareAmount: (value: string) => void;
   trips: RiderTrip[];
 }) {
@@ -1394,6 +1600,90 @@ function TripsScreen({
           <View style={styles.emptyIcon}><Text style={styles.emptyIconText}>↗</Text></View>
           <Text style={styles.emptyTitle}>No completed trips yet</Text>
           <Text style={styles.emptyBody}>Your recorded trips and fares will appear here.</Text>
+        </View>
+      )}
+
+      <View style={styles.tripActionCard}>
+        <Text style={styles.workdayTitle}>Record a shift expense</Text>
+        <Text style={styles.tripActionDescription}>
+          Add fuel, parking, maintenance, or other operating costs. Expenses are shown separately from trip fares.
+        </Text>
+        <Text style={styles.fieldLabel}>Amount (KES)</Text>
+        <TextInput
+          accessibilityLabel="Expense amount in Kenyan shillings"
+          keyboardType="decimal-pad"
+          onChangeText={setExpenseAmount}
+          placeholder="e.g. 300.00"
+          placeholderTextColor={colors.muted}
+          style={styles.tripFareInput}
+          value={expenseAmount}
+        />
+        <Text style={styles.fieldLabel}>Category</Text>
+        <View style={styles.expenseCategoryList}>
+          {(['FUEL', 'PARKING', 'MAINTENANCE', 'OTHER'] as const).map((category) => (
+            <Pressable
+              accessibilityRole="button"
+              accessibilityState={{ selected: expenseCategory === category }}
+              key={category}
+              onPress={() => setExpenseCategory(category)}
+              style={[styles.expenseCategoryButton, expenseCategory === category && styles.expenseCategorySelected]}
+            >
+              <Text style={[styles.expenseCategoryText, expenseCategory === category && styles.expenseCategorySelectedText]}>
+                {formatExpenseCategory(category)}
+              </Text>
+            </Pressable>
+          ))}
+        </View>
+        <Text style={styles.fieldLabel}>Note (optional)</Text>
+        <TextInput
+          accessibilityLabel="Expense note"
+          maxLength={240}
+          onChangeText={setExpenseDescription}
+          placeholder="Add a short note"
+          placeholderTextColor={colors.muted}
+          style={styles.tripFareInput}
+          value={expenseDescription}
+        />
+        <Pressable
+          accessibilityRole="button"
+          disabled={isExpenseSubmitting || !expenseAmount.trim() || !isShiftActive}
+          onPress={onCreateExpense}
+          style={({ pressed }) => [
+            styles.tripPrimaryButton,
+            (isExpenseSubmitting || !expenseAmount.trim() || !isShiftActive) && styles.buttonDisabled,
+            pressed && styles.buttonPressed,
+          ]}
+        >
+          {isExpenseSubmitting
+            ? <ActivityIndicator color={colors.white} />
+            : <Text style={styles.primaryButtonText}>{isShiftActive ? 'Save expense' : 'Start a shift to record expenses'}</Text>}
+        </Pressable>
+        {error ? <Text accessibilityRole="alert" style={styles.todayError}>{error}</Text> : null}
+      </View>
+
+      <Text style={styles.sectionTitle}>Recent expenses</Text>
+      {isExpensesLoading ? (
+        <View style={styles.tripLoading}>
+          <ActivityIndicator color={colors.primary} />
+          <Text style={styles.tripActionDescription}>Loading your expense history…</Text>
+        </View>
+      ) : expenses.length ? (
+        expenses.map((expense) => (
+          <View key={expense.id} style={styles.tripHistoryCard}>
+            <View style={styles.tripHistoryTop}>
+              <Text style={styles.tripHistoryVehicle}>{formatExpenseCategory(expense.category)}</Text>
+              <Text style={styles.tripFareValue}>KES {formatFare(expense.amount)}</Text>
+            </View>
+            <Text style={styles.tripHistoryDate}>
+              {formatTripDate(expense.recordedAt)}{expense.description ? ` · ${expense.description}` : ''}
+            </Text>
+          </View>
+        ))
+      ) : (
+        <View style={styles.emptyCard}>
+          <View style={styles.emptyIcon}><Text style={styles.emptyIconText}>E</Text></View>
+          <Text style={styles.emptyTitle}>No recorded expenses yet</Text>
+          <Text style={styles.emptyBody}>Expenses you add during a shift will appear here.</Text>
         </View>
       )}
     </View>
@@ -2171,6 +2461,20 @@ async function fetchRiderTrips(accessToken: string): Promise<RiderTrip[]> {
   return result.data;
 }
 
+async function fetchRiderExpenses(accessToken: string): Promise<RiderExpense[]> {
+  const response = await fetch(`${apiBaseUrl}/expenses?limit=50`, {
+    headers: { authorization: `Bearer ${accessToken}` },
+  });
+  const result = await response.json() as {
+    data?: RiderExpense[];
+    error?: { message?: string };
+  };
+  if (!response.ok || !result.data) {
+    throw new Error(result.error?.message ?? 'Could not load your expense history. Try again.');
+  }
+  return result.data;
+}
+
 function createTripIdempotencyKey(): string {
   return `trip-${Date.now()}-${Math.random().toString(36).slice(2, 12)}`;
 }
@@ -2236,6 +2540,15 @@ function formatTripDate(value: string): string {
     hour: 'numeric',
     minute: '2-digit',
   });
+}
+
+function formatExpenseCategory(category: ExpenseCategory): string {
+  switch (category) {
+    case 'FUEL': return 'Fuel';
+    case 'PARKING': return 'Parking';
+    case 'MAINTENANCE': return 'Maintenance';
+    case 'OTHER': return 'Other';
+  }
 }
 
 function formatFare(value: string | null): string {
@@ -2490,6 +2803,8 @@ const styles = StyleSheet.create({
   workdayTitle: { color: colors.white, fontSize: 15, fontWeight: '700' },
   workdayVehicle: { marginTop: 11, color: '#aee7ff', fontSize: 15, fontWeight: '700' },
   workdayDescription: { marginTop: 7, color: '#d0e3ef', fontSize: 12, lineHeight: 18 },
+  locationTrackingActive: { marginTop: 9, color: '#82e2bd', fontSize: 11, lineHeight: 17 },
+  locationTrackingInactive: { marginTop: 9, color: '#ffd27c', fontSize: 11, lineHeight: 17 },
   workdayLoading: { flexDirection: 'row', alignItems: 'center', gap: 10, marginTop: 12 },
   workdayButton: {
     minHeight: 44, marginTop: 14, alignItems: 'center', justifyContent: 'center',
@@ -2516,6 +2831,15 @@ const styles = StyleSheet.create({
     borderWidth: 1, borderColor: colors.line, color: colors.ink, fontSize: 16,
     backgroundColor: colors.white,
   },
+  expenseCategoryList: { flexDirection: 'row', flexWrap: 'wrap', gap: 7, marginTop: 8 },
+  expenseCategoryButton: {
+    paddingHorizontal: 10, paddingVertical: 8, borderWidth: 1, borderColor: colors.line,
+    borderRadius: 4, backgroundColor: colors.white,
+  },
+  expenseCategorySelected: { borderColor: colors.primary, backgroundColor: colors.primarySoft },
+  expenseCategoryText: { color: colors.muted, fontSize: 11, fontWeight: '700' },
+  expenseCategorySelectedText: { color: colors.primaryDark },
+  expenseError: { marginTop: 12, color: colors.red, fontSize: 12, lineHeight: 18 },
   tripPrimaryButton: {
     minHeight: 46, marginTop: 15, alignItems: 'center', justifyContent: 'center',
     borderRadius: 4, backgroundColor: colors.primary,

@@ -31,6 +31,7 @@ const navigation = [
     links: [
       { title: 'Trips', href: '/trips', icon: 'route' },
       { title: 'Expenses', href: '/expenses', icon: 'receipt' },
+      { title: 'Location history', href: '/locations', icon: 'route' },
     ],
   },
   {
