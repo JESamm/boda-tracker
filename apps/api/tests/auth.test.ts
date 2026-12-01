@@ -1751,6 +1751,46 @@ describe('rider chat endpoints', () => {
     expect(requestCount).toBe(1);
   });
 
+  it('explains TomTom speed readings in traffic follow-ups without contradicting the result', async () => {
+    const fetcher: typeof fetch = async () => {
+      throw new Error('Traffic follow-ups must not call an external provider.');
+    };
+    const { app, getLastOtpCode } = createTestApi(
+      'RIDER',
+      undefined,
+      undefined,
+      undefined,
+      undefined,
+      { fetcher },
+    );
+    const login = await signInAsRider(app, getLastOtpCode);
+    const response = await request(app)
+      .post('/api/v1/chat')
+      .set({ Authorization: `Bearer ${login.body.accessToken}` })
+      .send({
+        messages: [
+          { role: 'user', content: 'How is traffic near me?' },
+          {
+            role: 'assistant',
+            content: 'TomTom traffic near your current location, checked at 1:43 PM EAT: Traffic is moving close to free-flow speed. Current speed is 50 km/h, compared with 56 km/h in free-flow conditions. This describes the closest mapped road segment, not the whole area.',
+          },
+          { role: 'user', content: 'Are there any traffic' },
+          {
+            role: 'assistant',
+            content: 'TomTom traffic near your current location, checked at 1:44 PM EAT: Traffic is moving close to free-flow speed. Current speed is 56 km/h, compared with 56 km/h in free-flow conditions. This describes the closest mapped road segment, not the whole area.',
+          },
+          { role: 'user', content: 'What are these' },
+        ],
+      });
+
+    expect(response.status).toBe(200);
+    expect(response.body.data.source).toBe('TomTom Traffic');
+    expect(response.body.data.reply).toContain('“Current speed” is TomTom’s estimated speed');
+    expect(response.body.data.reply).toContain('50 km/h current speed versus 56 km/h free-flow speed');
+    expect(response.body.data.reply).toContain('56 km/h current speed versus 56 km/h free-flow speed');
+    expect(response.text).not.toContain('does not have access to real-time traffic');
+  });
+
   it('reports live traffic as unconfigured until a TomTom key is provided', async () => {
     const { app, getLastOtpCode } = createTestApi(
       'RIDER',

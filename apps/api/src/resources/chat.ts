@@ -4,6 +4,7 @@ import { authenticateRequest, requireRoles, type AuthRepository } from '../auth/
 
 const epraPumpPricesUrl = 'https://www.epra.go.ke/pump-prices';
 const epraCacheDurationMs = 30 * 60 * 1000;
+const tomtomTrafficReplyPrefix = 'TomTom traffic near your current location, checked at ';
 const coordinateSchema = z.object({
   latitude: z.number().finite().min(-90).max(90),
   longitude: z.number().finite().min(-180).max(180),
@@ -119,6 +120,17 @@ export function createChatRouter(
         return;
       }
       const question = lastMessage.content;
+
+      const trafficExplanation = explainTrafficFollowUp(parsed.data.messages, question);
+      if (trafficExplanation) {
+        response.status(200).json({
+          data: {
+            reply: trafficExplanation,
+            source: 'TomTom Traffic',
+          },
+        });
+        return;
+      }
 
       if (isTrafficQuestion(question)) {
         if (!parsed.data.location) {
@@ -406,11 +418,47 @@ function formatTrafficReply(flow: z.infer<typeof tomtomFlowResponseSchema>['flow
     timeZone: 'Africa/Nairobi',
   }).format(new Date());
 
-  return `TomTom traffic near your current location, checked at ${checkedAt} EAT: ${condition}${speedComparison} This describes the closest mapped road segment, not the whole area.${confidenceNote}`;
+  return `${tomtomTrafficReplyPrefix}${checkedAt} EAT: ${condition}${speedComparison} This describes the closest mapped road segment, not the whole area.${confidenceNote}`;
 }
 
 function isTrafficQuestion(question: string): boolean {
   return /\b(?:traffic|congestion|traffic jam|rush hour|road conditions?|road closure)\b/i.test(question);
+}
+
+function explainTrafficFollowUp(
+  messages: readonly { role: 'user' | 'assistant'; content: string }[],
+  question: string,
+): string | null {
+  if (!isTrafficFollowUpQuestion(question)) return null;
+
+  const replies = messages
+    .slice(0, -1)
+    .filter((message) => message.role === 'assistant' && message.content.startsWith(tomtomTrafficReplyPrefix));
+  if (replies.length === 0) return null;
+
+  const readings = replies
+    .map(({ content }) => {
+      const match = /Current speed is (\d+(?:\.\d+)?) km\/h(?:, compared with (\d+(?:\.\d+)?) km\/h in free-flow conditions)?/i.exec(content);
+      if (!match?.[1]) return null;
+      return {
+        currentSpeed: match[1],
+        freeFlowSpeed: match[2] ?? null,
+      };
+    })
+    .filter((reading): reading is { currentSpeed: string; freeFlowSpeed: string | null } => reading !== null);
+  const readingSummary = readings.length > 0
+    ? ` Your readings showed ${readings.map(({ currentSpeed, freeFlowSpeed }) => (
+      freeFlowSpeed
+        ? `${currentSpeed} km/h current speed versus ${freeFlowSpeed} km/h free-flow speed`
+        : `${currentSpeed} km/h current speed, with no free-flow comparison available`
+    )).join('; ')}.`
+    : '';
+
+  return `“Current speed” is TomTom’s estimated speed on the closest mapped road segment at the time checked. “Free-flow speed” is the estimated speed on that segment when traffic is moving normally; a lower current speed can indicate slower traffic.${readingSummary} These are estimates for the mapped segment, not a report for the whole area.`;
+}
+
+function isTrafficFollowUpQuestion(question: string): boolean {
+  return /\bwhat\s+(?:are|is)\s+(?:these|those|this|that|it|they)\b|\bwhat\s+does\s+(?:this|that|it|the result|the reading)\s+mean\b|\bwhat\s+do\s+(?:these|those|they|the numbers)\s+mean\b|\bexplain\s+(?:this|that|these|those|it|the result|the reading)\b|\b(?:is|are)\s+(?:this|that|these|those|it)\s+(?:good|bad|normal)\b/i.test(question);
 }
 
 function isFuelPriceQuestion(question: string): boolean {
