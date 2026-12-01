@@ -177,13 +177,23 @@ export function createChatRouter(
       }
 
       if (isFuelPriceQuestion(question)) {
+        if (!hasTownContext(question)) {
+          response.status(200).json({
+            data: {
+              reply: 'EPRA pump prices vary by town. Which town should I check? For example, Nairobi or Mombasa.',
+              source: 'EPRA',
+            },
+          });
+          return;
+        }
+
         try {
           const prices = await getEpraPumpPrices(fetcher);
           const town = findTownInQuestion(question, prices);
           if (!town) {
             response.status(200).json({
               data: {
-                reply: 'EPRA pump prices vary by town. Ask for a specific town, for example: “What is petrol price in Nairobi?”',
+                reply: 'EPRA pump prices vary by town. Which town should I check? For example, Nairobi or Mombasa.',
                 source: 'EPRA',
               },
             });
@@ -464,6 +474,16 @@ function isTrafficFollowUpQuestion(question: string): boolean {
 function isFuelPriceQuestion(question: string): boolean {
   return /\b(?:fuel|petrol|gasoline|diesel|kerosene)\b/i.test(question)
     && /\b(?:price|prices|cost|costs|rate|rates|how much)\b/i.test(question);
+}
+
+function hasTownContext(question: string): boolean {
+  for (const match of question.matchAll(/\b(?:in|at|near|around|for)\s+([a-z][a-z'-]*(?:\s+[a-z][a-z'-]*)*)/gi)) {
+    const candidate = match[1];
+    if (candidate && !/^(?:me|my|here|there|fuel|petrol|gasoline|diesel|kerosene|right|now)\b/i.test(candidate)) {
+      return true;
+    }
+  }
+  return false;
 }
 
 function isMapsQuestion(question: string): boolean {

@@ -1852,6 +1852,32 @@ describe('rider chat endpoints', () => {
     expect(response.body.data.reply).toContain('period has expired');
   });
 
+  it('asks for a town before contacting EPRA when a fuel question has no location', async () => {
+    let requestCount = 0;
+    const fetcher: typeof fetch = async () => {
+      requestCount += 1;
+      throw new Error('EPRA should not be queried until a town is specified.');
+    };
+    const { app, getLastOtpCode } = createTestApi(
+      'RIDER',
+      undefined,
+      undefined,
+      undefined,
+      undefined,
+      { fetcher },
+    );
+    const login = await signInAsRider(app, getLastOtpCode);
+    const response = await request(app)
+      .post('/api/v1/chat')
+      .set({ Authorization: `Bearer ${login.body.accessToken}` })
+      .send({ messages: [{ role: 'user', content: 'So what’s the cost of fuel right' }] });
+
+    expect(response.status).toBe(200);
+    expect(response.body.data.source).toBe('EPRA');
+    expect(response.body.data.reply).toContain('Which town should I check?');
+    expect(requestCount).toBe(0);
+  });
+
   it('returns an explicit unavailable response until the server has a Groq model configured', async () => {
     const { app, getLastOtpCode } = createTestApi(
       'RIDER',
