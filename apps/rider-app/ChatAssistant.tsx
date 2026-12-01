@@ -35,6 +35,7 @@ type ChatApiResponse = {
 type ChatAssistantProps = {
   accessToken: string;
   apiBaseUrl: string;
+  refreshAccessToken: () => Promise<string>;
   visible: boolean;
   onClose: () => void;
   onOpenMaps: () => void;
@@ -43,6 +44,7 @@ type ChatAssistantProps = {
 export function ChatAssistant({
   accessToken,
   apiBaseUrl,
+  refreshAccessToken,
   visible,
   onClose,
   onOpenMaps,
@@ -73,10 +75,10 @@ export function ChatAssistant({
     setIsSending(true);
 
     try {
-      const response = await fetch(`${apiBaseUrl}/chat`, {
+      const request = (token: string) => fetch(`${apiBaseUrl}/chat`, {
         method: 'POST',
         headers: {
-          authorization: `Bearer ${accessToken}`,
+          authorization: `Bearer ${token}`,
           'content-type': 'application/json',
         },
         body: JSON.stringify({
@@ -86,6 +88,10 @@ export function ChatAssistant({
           })),
         }),
       });
+      let response = await request(accessToken);
+      if (response.status === 401) {
+        response = await request(await refreshAccessToken());
+      }
       const result = await response.json() as ChatApiResponse;
       const data = result.data;
       const reply = data?.reply;
@@ -134,7 +140,7 @@ export function ChatAssistant({
           style={StyleSheet.absoluteFill}
         />
         <KeyboardAvoidingView
-          behavior={Platform.OS === 'ios' ? 'padding' : 'height'}
+          behavior={Platform.OS === 'ios' ? 'padding' : undefined}
           style={styles.keyboardAvoiding}
         >
           <View style={styles.panel}>
@@ -252,7 +258,8 @@ const styles = StyleSheet.create({
   },
   keyboardAvoiding: { flex: 1, width: '100%', justifyContent: 'flex-end' },
   panel: {
-    height: '90%',
+    flex: 1,
+    maxHeight: '90%',
     overflow: 'hidden',
     borderTopLeftRadius: 28,
     borderTopRightRadius: 28,

@@ -593,6 +593,32 @@ export default function App() {
     }
   }
 
+  async function refreshAccessToken(): Promise<string> {
+    if (!session) throw new Error('Your sign-in has expired. Please sign in again.');
+
+    const response = await fetch(`${apiBaseUrl}/auth/refresh`, {
+      method: 'POST',
+      headers: { 'content-type': 'application/json' },
+      body: JSON.stringify({ refreshToken: session.refreshToken }),
+    });
+    const result = await response.json() as AuthResponse;
+    if (response.status === 401) {
+      await SecureStore.deleteItemAsync(sessionStorageKey);
+      setError('Your sign-in has expired. Please sign in again.');
+      setSession(null);
+      throw new Error('Your sign-in has expired. Please sign in again.');
+    }
+    if (!response.ok || !result.user || result.user.role !== 'RIDER'
+      || !result.accessToken || !result.refreshToken) {
+      throw new Error(result.error?.message ?? 'Could not renew your sign-in. Please try again.');
+    }
+
+    const nextSession = result as AuthSession;
+    await SecureStore.setItemAsync(sessionStorageKey, JSON.stringify(nextSession));
+    setSession(nextSession);
+    return nextSession.accessToken;
+  }
+
   async function refreshRiderWorkspace() {
     if (!session) return;
     setError('');
@@ -942,6 +968,7 @@ export default function App() {
           setHasOpenedMaps(true);
           setError('');
         }}
+        refreshAccessToken={refreshAccessToken}
         visible={isChatOpen}
       />
 
