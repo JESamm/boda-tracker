@@ -12,6 +12,14 @@ const envSchema = z.object({
   AFRICAS_TALKING_API_KEY: z.string().optional(),
   AFRICAS_TALKING_SENDER_ID: z.string().optional(),
   BREVO_API_KEY: z.string().optional(),
+  GROQ_API_KEY: z.preprocess(
+    (value) => typeof value === 'string' && !value.trim() ? undefined : value,
+    z.string().optional(),
+  ),
+  GROQ_MODEL: z.preprocess(
+    (value) => typeof value === 'string' && !value.trim() ? undefined : value,
+    z.string().optional(),
+  ),
   BREVO_SENDER_EMAIL: z.preprocess(
     (value) => typeof value === 'string' && !value.trim() ? undefined : value,
     z.string().email().optional(),

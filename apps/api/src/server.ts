@@ -40,6 +40,10 @@ const app = createApp({
     ...(env.BREVO_SENDER_EMAIL ? { senderEmail: env.BREVO_SENDER_EMAIL } : {}),
     ...(env.BREVO_SENDER_NAME ? { senderName: env.BREVO_SENDER_NAME } : {}),
   }),
+  chat: {
+    ...(env.GROQ_API_KEY ? { groqApiKey: env.GROQ_API_KEY } : {}),
+    ...(env.GROQ_MODEL ? { groqModel: env.GROQ_MODEL } : {}),
+  },
   database: {
     async ping() {
       await prisma.$queryRaw`SELECT 1`;

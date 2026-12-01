@@ -1,0 +1,359 @@
+import { Router } from 'express';
+import { z } from 'zod';
+import { authenticateRequest, requireRoles, type AuthRepository } from '../auth/auth.js';
+
+const epraPumpPricesUrl = 'https://www.epra.go.ke/pump-prices';
+const epraCacheDurationMs = 30 * 60 * 1000;
+const requestSchema = z.object({
+  messages: z.array(z.object({
+    role: z.enum(['user', 'assistant']),
+    content: z.string().trim().min(1).max(1_000),
+  }).strict()).min(1).max(8),
+}).strict().refine(
+  ({ messages }) => messages[messages.length - 1]?.role === 'user',
+  'The last chat message must be from the rider.',
+).refine(
+  ({ messages }) => messages.reduce((total, message) => total + message.content.length, 0) <= 4_000,
+  'The chat history is too long.',
+);
+
+const groqResponseSchema = z.object({
+  choices: z.array(z.object({
+    message: z.object({
+      content: z.string().trim().min(1).max(4_000),
+    }),
+  })).min(1),
+});
+
+export interface EpraPumpPrice {
+  validFrom: string;
+  validTo: string;
+  town: string;
+  petrol: string;
+  diesel: string;
+  kerosene: string;
+}
+
+export interface ChatConfiguration {
+  groqApiKey?: string;
+  groqModel?: string;
+  fetcher?: typeof fetch;
+}
+
+let cachedEpraPrices: { fetchedAt: number; rows: EpraPumpPrice[] } | null = null;
+
+export function parseEpraPumpPriceRows(html: string): EpraPumpPrice[] {
+  const rows: EpraPumpPrice[] = [];
+  const htmlRows = html.matchAll(/<tr\b[^>]*>([\s\S]*?)<\/tr>/gi);
+
+  for (const rowMatch of htmlRows) {
+    const rowHtml = rowMatch[1];
+    if (!rowHtml) continue;
+
+    const cells = [...rowHtml.matchAll(/<t[dh]\b[^>]*>([\s\S]*?)<\/t[dh]>/gi)]
+      .map((cellMatch) => stripHtml(cellMatch[1] ?? ''));
+    if (cells.length < 6) continue;
+
+    const [validFromText, validToText, town, petrolText, dieselText, keroseneText] = cells;
+    if (!validFromText || !validToText || !town || !petrolText || !dieselText || !keroseneText) continue;
+    const validFrom = parseEpraDate(validFromText);
+    const validTo = parseEpraDate(validToText);
+    const petrol = parseEpraPrice(petrolText);
+    const diesel = parseEpraPrice(dieselText);
+    const kerosene = parseEpraPrice(keroseneText);
+    if (!validFrom || !validTo || !petrol || !diesel || !kerosene) continue;
+
+    rows.push({ validFrom, validTo, town, petrol, diesel, kerosene });
+  }
+
+  return rows;
+}
+
+export function createChatRouter(
+  authRepository: AuthRepository,
+  accessTokenSecret: string,
+  configuration: ChatConfiguration = {},
+): Router {
+  const router = Router();
+  const fetcher = configuration.fetcher ?? fetch;
+
+  router.post(
+    '/',
+    authenticateRequest(authRepository, accessTokenSecret),
+    requireRoles('RIDER'),
+    async (request, response) => {
+      const parsed = requestSchema.safeParse(request.body);
+      if (!parsed.success) {
+        response.status(400).json({
+          error: {
+            code: 'INVALID_CHAT_MESSAGE',
+            message: 'Send up to eight messages with a question no longer than 1,000 characters.',
+          },
+        });
+        return;
+      }
+
+      const lastMessage = parsed.data.messages[parsed.data.messages.length - 1];
+      if (!lastMessage || lastMessage.role !== 'user') {
+        response.status(400).json({
+          error: {
+            code: 'INVALID_CHAT_MESSAGE',
+            message: 'The last chat message must be your question.',
+          },
+        });
+        return;
+      }
+      const question = lastMessage.content;
+
+      if (isFuelPriceQuestion(question)) {
+        try {
+          const prices = await getEpraPumpPrices(fetcher);
+          const town = findTownInQuestion(question, prices);
+          if (!town) {
+            response.status(200).json({
+              data: {
+                reply: 'EPRA pump prices vary by town. Ask for a specific town, for example: “What is petrol price in Nairobi?”',
+                source: 'EPRA',
+              },
+            });
+            return;
+          }
+
+          const today = todayInKenya();
+          const isCurrent = town.validTo >= today;
+          const period = `effective ${formatEpraDate(town.validFrom)} to ${formatEpraDate(town.validTo)}`;
+          const statusNote = isCurrent
+            ? ''
+            : ` This published period has expired, so these are the last listed prices and may not be current.`;
+          response.status(200).json({
+            data: {
+              reply: `${town.town} EPRA pump prices per litre (${period}): petrol KES ${town.petrol}, diesel KES ${town.diesel}, and kerosene KES ${town.kerosene}.${statusNote}`,
+              source: 'EPRA',
+              dataStatus: isCurrent ? 'current' : 'stale',
+            },
+          });
+          return;
+        } catch (error) {
+          console.error(JSON.stringify({
+            level: 'error',
+            message: 'EPRA pump prices could not be retrieved',
+            errorType: error instanceof Error ? error.name : 'UnknownError',
+          }));
+          response.status(502).json({
+            error: {
+              code: 'FUEL_PRICES_UNAVAILABLE',
+              message: 'Official fuel prices are temporarily unavailable. Please try again later.',
+            },
+          });
+          return;
+        }
+      }
+
+      if (isMapsQuestion(question)) {
+        response.status(200).json({
+          data: {
+            reply: 'I can’t see your live location or calculate routes in chat. Open Maps to search for a place and preview a route.',
+            action: 'open_maps',
+          },
+        });
+        return;
+      }
+
+      if (!configuration.groqApiKey || !configuration.groqModel) {
+        response.status(503).json({
+          error: {
+            code: 'CHAT_NOT_CONFIGURED',
+            message: 'The chat assistant is not available yet. Please try again later.',
+          },
+        });
+        return;
+      }
+
+      let upstreamResponse: Response;
+      try {
+        upstreamResponse = await fetcher('https://api.groq.com/openai/v1/chat/completions', {
+          method: 'POST',
+          headers: {
+            authorization: `Bearer ${configuration.groqApiKey}`,
+            'content-type': 'application/json',
+          },
+          body: JSON.stringify({
+            model: configuration.groqModel,
+            messages: [
+              {
+                role: 'system',
+                content: 'You are Boda-Tracker’s rider support assistant in Kenya. Be concise, practical, and honest. Do not claim access to rider accounts, trips, finances, identity, live GPS, or current fuel prices. Never request passwords, verification codes, phone numbers, or exact GPS coordinates. Fuel prices are checked separately against EPRA, and navigation must use the app’s Maps tab.',
+              },
+              ...parsed.data.messages.slice(-6),
+            ],
+            temperature: 0.4,
+            max_tokens: 450,
+          }),
+          signal: AbortSignal.timeout(15_000),
+        });
+      } catch (error) {
+        console.error(JSON.stringify({
+          level: 'error',
+          message: 'Groq chat request failed',
+          errorType: error instanceof Error ? error.name : 'UnknownError',
+        }));
+        response.status(502).json({
+          error: {
+            code: 'CHAT_PROVIDER_UNAVAILABLE',
+            message: 'The chat service could not be reached. Please try again.',
+          },
+        });
+        return;
+      }
+
+      if (!upstreamResponse.ok) {
+        console.error(JSON.stringify({
+          level: 'error',
+          message: 'Groq chat request returned an error',
+          status: upstreamResponse.status,
+        }));
+        response.status(upstreamResponse.status === 429 ? 429 : 502).json({
+          error: {
+            code: upstreamResponse.status === 429 ? 'CHAT_PROVIDER_RATE_LIMITED' : 'CHAT_PROVIDER_UNAVAILABLE',
+            message: upstreamResponse.status === 429
+              ? 'The chat assistant is busy. Please wait a moment and try again.'
+              : 'The chat service could not answer right now. Please try again.',
+          },
+        });
+        return;
+      }
+
+      let payload: unknown;
+      try {
+        payload = await upstreamResponse.json();
+      } catch (error) {
+        console.error(JSON.stringify({
+          level: 'error',
+          message: 'Groq chat response was not valid JSON',
+          errorType: error instanceof Error ? error.name : 'UnknownError',
+        }));
+        response.status(502).json({
+          error: {
+            code: 'CHAT_PROVIDER_INVALID_RESPONSE',
+            message: 'The chat service returned an invalid answer. Please try again.',
+          },
+        });
+        return;
+      }
+
+      const result = groqResponseSchema.safeParse(payload);
+      if (!result.success) {
+        console.error(JSON.stringify({
+          level: 'error',
+          message: 'Groq chat response did not contain a usable answer',
+        }));
+        response.status(502).json({
+          error: {
+            code: 'CHAT_PROVIDER_INVALID_RESPONSE',
+            message: 'The chat service returned an invalid answer. Please try again.',
+          },
+        });
+        return;
+      }
+
+      const answer = result.data.choices[0]?.message.content;
+      if (!answer) {
+        response.status(502).json({
+          error: {
+            code: 'CHAT_PROVIDER_INVALID_RESPONSE',
+            message: 'The chat service returned an invalid answer. Please try again.',
+          },
+        });
+        return;
+      }
+      response.status(200).json({ data: { reply: answer } });
+    },
+  );
+
+  return router;
+}
+
+async function getEpraPumpPrices(fetcher: typeof fetch): Promise<EpraPumpPrice[]> {
+  if (cachedEpraPrices && Date.now() - cachedEpraPrices.fetchedAt < epraCacheDurationMs) {
+    return cachedEpraPrices.rows;
+  }
+
+  const upstreamResponse = await fetcher(epraPumpPricesUrl, {
+    headers: {
+      accept: 'text/html',
+      'user-agent': 'Boda-Tracker/1.0',
+    },
+    signal: AbortSignal.timeout(10_000),
+  });
+  if (!upstreamResponse.ok) {
+    throw new Error(`EPRA returned HTTP ${upstreamResponse.status}.`);
+  }
+
+  const html = await upstreamResponse.text();
+  const rows = parseEpraPumpPriceRows(html);
+  if (rows.length === 0) {
+    throw new Error('EPRA pump price data could not be parsed.');
+  }
+  cachedEpraPrices = { fetchedAt: Date.now(), rows };
+  return rows;
+}
+
+function isFuelPriceQuestion(question: string): boolean {
+  return /\b(?:fuel|petrol|gasoline|diesel|kerosene)\b/i.test(question)
+    && /\b(?:price|prices|cost|costs|rate|rates|how much)\b/i.test(question);
+}
+
+function isMapsQuestion(question: string): boolean {
+  return /\b(?:map|maps|route|routes|directions|navigate|navigation|destination|near me)\b/i.test(question);
+}
+
+function findTownInQuestion(question: string, prices: EpraPumpPrice[]): EpraPumpPrice | null {
+  const normalizedQuestion = question.toLocaleLowerCase();
+  return [...prices]
+    .sort((left, right) => right.town.length - left.town.length)
+    .find((price) => normalizedQuestion.includes(price.town.toLocaleLowerCase())) ?? null;
+}
+
+function parseEpraDate(value: string): string | null {
+  const match = /^(\d{1,2})-(\d{1,2})-(\d{4})$/.exec(value.trim());
+  if (!match) return null;
+  const day = Number(match[1]);
+  const month = Number(match[2]);
+  const year = Number(match[3]);
+  const date = new Date(Date.UTC(year, month - 1, day));
+  if (date.getUTCFullYear() !== year || date.getUTCMonth() !== month - 1 || date.getUTCDate() !== day) {
+    return null;
+  }
+  return `${String(year).padStart(4, '0')}-${String(month).padStart(2, '0')}-${String(day).padStart(2, '0')}`;
+}
+
+function parseEpraPrice(value: string): string | null {
+  return /^\d+(?:\.\d{1,2})?$/.test(value.trim()) ? value.trim() : null;
+}
+
+function stripHtml(value: string): string {
+  return value
+    .replace(/<[^>]*>/g, ' ')
+    .replace(/&nbsp;/gi, ' ')
+    .replace(/&amp;/gi, '&')
+    .replace(/&#0?39;|&apos;/gi, '\'')
+    .replace(/&quot;/gi, '"')
+    .replace(/\s+/g, ' ')
+    .trim();
+}
+
+function todayInKenya(): string {
+  return new Intl.DateTimeFormat('en-CA', {
+    timeZone: 'Africa/Nairobi',
+    year: 'numeric',
+    month: '2-digit',
+    day: '2-digit',
+  }).format(new Date());
+}
+
+function formatEpraDate(value: string): string {
+  return new Intl.DateTimeFormat('en-KE', {
+    dateStyle: 'medium',
+    timeZone: 'UTC',
+  }).format(new Date(`${value}T00:00:00Z`));
+}

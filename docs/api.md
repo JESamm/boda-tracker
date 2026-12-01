@@ -56,6 +56,7 @@
 | GET | `/api/v1/maps/tiles/:z/:x/:y` | No | Proxy and cache an OpenStreetMap raster tile; tile coordinates are validated |
 | GET | `/api/v1/maps/places?input=...` | Rider | Search place names and coordinates through the public Photon demo |
 | POST | `/api/v1/maps/routes` | Rider | Return up to three OSRM driving-profile route previews ordered by distance |
+| POST | `/api/v1/chat` | Rider | Answer rider questions through the configured Groq model; map requests are handed to Maps and pump-price questions use EPRA data |
 
 The one-time `npm run admin:create --workspace @boda-tracker/api` command bootstraps the initial `PLATFORM_ADMIN` after the database migration. The bootstrap is protected by a PostgreSQL advisory lock and refuses to create another platform admin after the first exists.
 
@@ -72,6 +73,8 @@ Trip starts use an idempotency key and an advisory lock so a retried request ret
 The dashboard derives operational net as completed rider-entered fares minus rider-reported expenses; this is not settlement or audited accounting. The rider app requests Android background location access and only starts GPS collection after a work session is active. Location updates are accepted only while the matching rider has an active work session; the API serves the most recent 90 days and periodically deletes older points. Trip and expense list endpoints currently return at most 100 recent records; summary totals cover all SACCO records. Forgotten-password recovery, operational exports, and audit-log querying require further implementation.
 
 Maps use public OpenStreetMap tiles, Photon place search, and the OSRM demo router. Their best-effort availability and usage limits make them suitable only for prototyping; no API keys are required. The native map renderer is MapLibre. The tile proxy uses an identifying User-Agent, returns upstream cache headers, and displays OpenStreetMap attribution. Search strings are sent to Photon and route coordinates to OSRM through the API. OSRM uses a car-driving profile, not motorcycle routing; route previews may be incomplete or unsafe and must not be relied on for real rides. Keep map endpoints rate-limited and use a contracted, appropriately licensed service before production.
+
+The rider chat endpoint accepts up to eight short chat messages and is limited to 12 requests per minute per client IP. Configure `GROQ_API_KEY` and the account-available `GROQ_MODEL` on the API server; neither value belongs in the rider app. General chat is unavailable until both are configured. Fuel-price questions are answered from EPRA’s official pump-price page, include its effective dates, and are explicitly marked when the published period has expired. Map and directions questions do not go to Groq; the response offers a button to open the existing Maps tab. The app does not attach rider records or device GPS to chat requests.
 
 ## OpenAPI
 

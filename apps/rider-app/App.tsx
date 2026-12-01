@@ -2,6 +2,7 @@ import { StatusBar } from 'expo-status-bar';
 import * as SecureStore from 'expo-secure-store';
 import * as Location from 'expo-location';
 import { useEffect, useMemo, useRef, useState } from 'react';
+import { ChatAssistant } from './ChatAssistant';
 import { resumeShiftLocationTracking, startShiftLocationTracking, stopShiftLocationTracking } from './location-tracking';
 import {
   ActivityIndicator,
@@ -167,6 +168,7 @@ export default function App() {
   const [error, setError] = useState('');
   const [isSubmitting, setIsSubmitting] = useState(false);
   const [activeTab, setActiveTab] = useState<Tab>('Today');
+  const [isChatOpen, setIsChatOpen] = useState(false);
   const [hasOpenedMaps, setHasOpenedMaps] = useState(false);
   const [riderWorkspace, setRiderWorkspace] = useState<RiderWorkspace | null>(null);
   const [isWorkspaceLoading, setIsWorkspaceLoading] = useState(true);
@@ -918,6 +920,30 @@ export default function App() {
           <Text accessibilityRole="alert" style={styles.inlineError}>{error}</Text>
         )}
       </ScrollView>
+
+      <View pointerEvents="box-none" style={styles.chatLauncherContainer}>
+        <Pressable
+          accessibilityLabel="Open rider assistant"
+          accessibilityRole="button"
+          onPress={() => setIsChatOpen(true)}
+          style={styles.chatLauncher}
+        >
+          <Text style={styles.chatLauncherIcon}>✦</Text>
+          <Text style={styles.chatLauncherText}>Ask Boda</Text>
+        </Pressable>
+      </View>
+      <ChatAssistant
+        accessToken={session.accessToken}
+        apiBaseUrl={apiBaseUrl}
+        onClose={() => setIsChatOpen(false)}
+        onOpenMaps={() => {
+          setIsChatOpen(false);
+          setActiveTab('Maps');
+          setHasOpenedMaps(true);
+          setError('');
+        }}
+        visible={isChatOpen}
+      />
 
       <View style={styles.tabBar}>
         {([
@@ -2754,7 +2780,7 @@ const styles = StyleSheet.create({
     backgroundColor: colors.primarySoft,
   },
   avatarText: { color: colors.primary, fontSize: 13, fontWeight: '800' },
-  scrollContent: { paddingHorizontal: 20, paddingTop: 24, paddingBottom: 30 },
+  scrollContent: { paddingHorizontal: 20, paddingTop: 24, paddingBottom: 96 },
   dateLabel: { color: colors.accent, fontSize: 10, fontWeight: '700', letterSpacing: 1.4 },
   greeting: { marginTop: 7, color: colors.ink, fontSize: 30, fontWeight: '700', letterSpacing: -0.8 },
   pageSubtitle: { marginTop: 4, color: colors.muted, fontSize: 14 },
@@ -2953,6 +2979,17 @@ const styles = StyleSheet.create({
   },
   signOutText: { color: colors.red, fontSize: 14, fontWeight: '800' },
   inlineError: { marginTop: 12, color: colors.red, fontSize: 12 },
+  chatLauncherContainer: {
+    position: 'absolute', right: 16, bottom: 80, zIndex: 2,
+  },
+  chatLauncher: {
+    minHeight: 48, paddingHorizontal: 16, flexDirection: 'row', alignItems: 'center', gap: 7,
+    borderRadius: 24, backgroundColor: colors.primary,
+    shadowColor: '#06243a', shadowOffset: { width: 0, height: 4 },
+    shadowOpacity: 0.24, shadowRadius: 10, elevation: 7,
+  },
+  chatLauncherIcon: { color: colors.white, fontSize: 15, fontWeight: '800' },
+  chatLauncherText: { color: colors.white, fontSize: 12, fontWeight: '800' },
   tabBar: {
     height: 70, paddingHorizontal: 7, flexDirection: 'row', borderTopWidth: 1, borderTopColor: colors.line,
     backgroundColor: colors.white,

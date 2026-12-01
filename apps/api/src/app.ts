@@ -3,6 +3,7 @@ import express, { type Express } from 'express';
 import rateLimit from 'express-rate-limit';
 import helmet from 'helmet';
 import { createAuthRouter, type AuthRepository } from './auth/auth.js';
+import { createChatRouter, type ChatConfiguration } from './resources/chat.js';
 import { createDirectoryRouter, type DirectoryRepository } from './resources/directory.js';
 import { createMapsRouter, type MapsRepository } from './resources/maps.js';
 import { createOperationsRouter, type OperationsRepository } from './resources/operations.js';
@@ -23,6 +24,7 @@ interface CreateAppOptions {
   maps: MapsRepository;
   operations: OperationsRepository;
   accessTokenSecret: string;
+  chat?: ChatConfiguration;
   smsSender?: SmsSender;
   emailSender?: EmailSender;
 }
@@ -36,6 +38,7 @@ export function createApp({
   maps,
   operations,
   accessTokenSecret,
+  chat,
   smsSender,
   emailSender,
 }: CreateAppOptions): Express {
@@ -110,6 +113,13 @@ export function createApp({
     legacyHeaders: false,
   }));
   app.use('/api/v1/maps', createMapsRouter(auth, maps, accessTokenSecret));
+  app.use('/api/v1/chat', rateLimit({
+    windowMs: 60 * 1000,
+    limit: 12,
+    standardHeaders: 'draft-8',
+    legacyHeaders: false,
+  }));
+  app.use('/api/v1/chat', createChatRouter(auth, accessTokenSecret, chat));
   app.use('/api/v1', createDirectoryRouter(auth, directory, accessTokenSecret, outboundEmail));
   app.use('/api/v1', createOperationsRouter(auth, operations, accessTokenSecret));
 

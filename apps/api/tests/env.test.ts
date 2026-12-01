@@ -38,4 +38,15 @@ describe('API environment validation', () => {
     expect(env.BREVO_SENDER_EMAIL).toBeUndefined();
   });
 
+  it('treats blank Groq settings as unconfigured optional values', () => {
+    const env = loadEnv({
+      APP_ENV: 'development',
+      DATABASE_URL: databaseUrl,
+      GROQ_API_KEY: '',
+      GROQ_MODEL: '  ',
+    });
+
+    expect(env.GROQ_API_KEY).toBeUndefined();
+    expect(env.GROQ_MODEL).toBeUndefined();
+  });
 });

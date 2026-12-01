@@ -4,6 +4,7 @@ import { createApp } from '../src/app.js';
 import { hashPassword, type AuthAccount, type AuthRepository, type RefreshSession, type VerificationPurpose } from '../src/auth/auth.js';
 import type { SmsSender } from '../src/sms/africas-talking.js';
 import type { CreateRiderInput, CreateVehicleInput, DirectoryRepository, RiderSummary, VehicleSummary } from '../src/resources/directory.js';
+import type { ChatConfiguration } from '../src/resources/chat.js';
 import { MapsServiceError, type MapsRepository } from '../src/resources/maps.js';
 import { OperationsRuleError, type AssignmentSummary, type ExpenseSummary, type OperationsRepository, type RiderWorkspaceSummary, type TripSummary, type WorkSessionSummary } from '../src/resources/operations.js';
 import type { ProvisionSaccoInput, SaccoRepository, SaccoSummary } from '../src/resources/saccos.js';
@@ -33,6 +34,7 @@ function createTestApi(
   directoryRepository?: DirectoryRepository,
   operationsRepository?: OperationsRepository,
   mapsRepository?: MapsRepository,
+  chatConfiguration?: ChatConfiguration,
 ) {
   let account: AuthAccount = {
     ...activeAccount,
@@ -209,6 +211,7 @@ function createTestApi(
     maps: mapsRepository ?? defaultMapsRepository,
     operations: operationsRepository ?? defaultOperationsRepository,
     accessTokenSecret,
+    chat: chatConfiguration,
     smsSender: {
       async send(_phoneNumber, message) {
         const code = message.match(/code: (\d{6})/)?.[1];
@@ -1643,5 +1646,111 @@ describe('SACCO assignments and rider work sessions', () => {
     expect(response.status).toBe(502);
     expect(response.body.error.code).toBe('UPSTREAM_ERROR');
     expect(response.text).not.toContain('API_KEY');
+  });
+});
+
+describe('rider chat endpoints', () => {
+  it('sends general questions through the configured server-side Groq model', async () => {
+    const fetcher: typeof fetch = async (input, init) => {
+      expect(String(input)).toBe('https://api.groq.com/openai/v1/chat/completions');
+      expect(new Headers(init?.headers).get('authorization')).toBe('Bearer test-server-key');
+      const requestBody = JSON.parse(String(init?.body)) as {
+        model: string;
+        messages: Array<{ role: string; content: string }>;
+      };
+      expect(requestBody.model).toBe('account-free-model');
+      expect(requestBody.messages[0].role).toBe('system');
+      expect(requestBody.messages[requestBody.messages.length - 1].content).toBe('How can I stay safe on the road?');
+      return new Response(JSON.stringify({
+        choices: [{ message: { content: 'Wear a certified helmet and stay visible.' } }],
+      }), { status: 200 });
+    };
+    const { app, getLastOtpCode } = createTestApi(
+      'RIDER',
+      undefined,
+      undefined,
+      undefined,
+      undefined,
+      { groqApiKey: 'test-server-key', groqModel: 'account-free-model', fetcher },
+    );
+    const login = await signInAsRider(app, getLastOtpCode);
+    const response = await request(app)
+      .post('/api/v1/chat')
+      .set({ Authorization: `Bearer ${login.body.accessToken}` })
+      .send({ messages: [{ role: 'user', content: 'How can I stay safe on the road?' }] });
+
+    expect(response.status).toBe(200);
+    expect(response.body.data.reply).toBe('Wear a certified helmet and stay visible.');
+    expect(response.text).not.toContain('test-server-key');
+  });
+
+  it('hands map questions to the Maps tab without sending them to Groq', async () => {
+    const fetcher: typeof fetch = async () => {
+      throw new Error('Maps questions must not be sent to an external provider.');
+    };
+    const { app, getLastOtpCode } = createTestApi(
+      'RIDER',
+      undefined,
+      undefined,
+      undefined,
+      undefined,
+      { fetcher },
+    );
+    const login = await signInAsRider(app, getLastOtpCode);
+    const response = await request(app)
+      .post('/api/v1/chat')
+      .set({ Authorization: `Bearer ${login.body.accessToken}` })
+      .send({ messages: [{ role: 'user', content: 'Can you show me directions to Westlands?' }] });
+
+    expect(response.status).toBe(200);
+    expect(response.body.data.action).toBe('open_maps');
+  });
+
+  it('answers fuel price questions from EPRA and warns when the published period has expired', async () => {
+    const html = `
+      <table>
+        <tr><th>From</th><th>To</th><th>Town</th><th>Super (PMS)</th><th>Diesel (AGO)</th><th>Kerosene (IK)</th></tr>
+        <tr><td>15-10-2020</td><td>14-11-2020</td><td>Nairobi</td><td>226.96</td><td>227.76</td><td>219.87</td></tr>
+      </table>
+    `;
+    const fetcher: typeof fetch = async () => new Response(html, { status: 200 });
+    const { app, getLastOtpCode } = createTestApi(
+      'RIDER',
+      undefined,
+      undefined,
+      undefined,
+      undefined,
+      { fetcher },
+    );
+    const login = await signInAsRider(app, getLastOtpCode);
+    const response = await request(app)
+      .post('/api/v1/chat')
+      .set({ Authorization: `Bearer ${login.body.accessToken}` })
+      .send({ messages: [{ role: 'user', content: 'What is petrol price in Nairobi?' }] });
+
+    expect(response.status).toBe(200);
+    expect(response.body.data.source).toBe('EPRA');
+    expect(response.body.data.dataStatus).toBe('stale');
+    expect(response.body.data.reply).toContain('KES 226.96');
+    expect(response.body.data.reply).toContain('period has expired');
+  });
+
+  it('returns an explicit unavailable response until the server has a Groq model configured', async () => {
+    const { app, getLastOtpCode } = createTestApi(
+      'RIDER',
+      undefined,
+      undefined,
+      undefined,
+      undefined,
+      { fetcher: async () => { throw new Error('No external call expected.'); } },
+    );
+    const login = await signInAsRider(app, getLastOtpCode);
+    const response = await request(app)
+      .post('/api/v1/chat')
+      .set({ Authorization: `Bearer ${login.body.accessToken}` })
+      .send({ messages: [{ role: 'user', content: 'How can I save fuel?' }] });
+
+    expect(response.status).toBe(503);
+    expect(response.body.error.code).toBe('CHAT_NOT_CONFIGURED');
   });
 });

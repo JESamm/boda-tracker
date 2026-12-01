@@ -8,6 +8,10 @@ Operational location history is separate from map previews. On Android and iOS, 
 
 The rider app lets riders report operating expenses (fuel, parking, maintenance, or other) during an active shift. Completed trip fare amounts are entered by the rider and contribute to gross fare totals. Reports show fares and expenses separately and calculate net as gross fares minus recorded expenses; this is an operational estimate, not a remittance, commission, or audited accounting ledger.
 
+## Rider assistant
+
+When a rider sends a general question, the app sends the recent chat messages (up to eight) to the Boda-Tracker API, which forwards them to Groq using server-side credentials. The app does not add account records, trip or expense history, or device GPS to that request. Riders are warned not to include passwords, verification codes, account details, or exact locations; Groq processes submitted text under its applicable terms. Fuel-price questions are answered separately using the public EPRA pump-price page and its published validity dates. Map and directions requests are handled by the app’s Maps feature and are not sent to Groq. Chat messages are held in app memory for the active screen session and are not saved to the Boda-Tracker database.
+
 ## Implemented safeguards and remaining pilot requirements
 
 - Keep operational location history limited to an explicitly active shift, and display a rider-visible tracking state and Android foreground-service notification.

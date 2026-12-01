@@ -10,6 +10,7 @@ The initial foundation now includes the first usable identity and organisation w
 - A PostgreSQL Prisma 7 schema with SACCO-scoped relationships, operational records, audit records, and session-token storage.
 - A Next.js/TypeScript administration portal with self-service SACCO workspace registration, SACCO-scoped rider and fleet management, vehicle assignments, and live trip, fare, expense, and location reporting. Settings remain an explicit empty state.
 - A React Native Android app scaffolded with Expo and TypeScript.
+- A rider assistant panel with EPRA pump-price lookups and a direct handoff to Maps; general AI answers require optional server-side Groq configuration.
 - API health endpoint tests and architecture/security/privacy documentation.
 
 API login, email confirmation and email-code sign-in, phone sign-in, rider activation and password setup, verified rider password changes, refresh-token rotation/revocation, account status checks, one-time platform-admin bootstrap, public SACCO workspace registration, platform-admin SACCO provisioning, SACCO-scoped rider and vehicle creation/listing, vehicle assignments, work sessions, rider trip/fare recording, expense entry, and shift-only location history are implemented. The authenticated dashboard reads SACCO-scoped trips, gross fares, expenses, calculated net, active shifts, and location history. Gross fares are sums of the fare amounts riders enter after completed trips; net is gross fares minus recorded expenses, not a settlement or audited accounting ledger. Rider-entered expenses are attached to active work sessions. On Android, GPS history is recorded only during an active shift after location permissions are granted, and points are retained for 90 days. Offline synchronization, forgotten-password recovery, and operational exports are **not implemented yet**. Map previews use public OpenStreetMap tiles, Photon place search, and the OSRM demo router with a car-driving profile; they are best-effort prototype services, not motorcycle navigation, and must not be used to guide real rides. See the map setup below. The original root Vite UI is retained for reference, and its JSON-backed API is archived at `legacy/prototype-server.js`; neither is used by workspace scripts or suitable for production.
@@ -56,6 +57,8 @@ Docker is optional. If using Docker, start Docker Desktop before using the local
    ```
 
 3. Copy `apps/api/.env.example` to `apps/api/.env` and set `DATABASE_URL` to your PostgreSQL connection string. If the provider uses a transaction pooler, set `MIGRATION_DATABASE_URL` to its direct or session-pooler connection for Prisma migrations. Copy `apps/dashboard/.env.example` to `apps/dashboard/.env.local` and `apps/rider-app/.env.example` to `apps/rider-app/.env` when those clients need local API URLs. Example values are for local development only.
+
+   To enable general rider-assistant answers, configure `GROQ_API_KEY` and the model ID available to your Groq account as `GROQ_MODEL` in the API environment. Keep both values on the server (including Render); never place the API key in the mobile app or source control. The assistant’s Maps handoff and EPRA price lookup work independently of Groq. EPRA prices include their published effective period and are flagged when expired.
 
 4. Validate and generate the Prisma client, then apply migrations:
 
